@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -39,6 +40,39 @@ class WorkDirectoryTest(unittest.TestCase):
             for _ in range(4):
                 suite.finish_work(suite.work_directory(parent), passed=False)
             self.assertTrue(running.is_dir())
+
+
+class BinariesTest(unittest.TestCase):
+    def install(self, parent, name):
+        directory = Path(parent) / name / "thunderbird"
+        directory.mkdir(parents=True)
+        (directory / "application.ini").write_text("[App]\nName=Thunderbird\n")
+        (directory / "thunderbird").write_text("")
+        return directory / "thunderbird"
+
+    def test_installations_come_from_the_environment_else_from_path(self):
+        with tempfile.TemporaryDirectory() as parent:
+            first, second = self.install(parent, "esr"), self.install(parent, "rel")
+            with unittest.mock.patch.dict(os.environ, {"UNIBIRD_THUNDERBIRD": f"{first}{os.pathsep}{second}"}):
+                self.assertEqual(suite.binaries(), [first.resolve(), second.resolve()])
+            bin_dir = Path(parent) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "thunderbird").symlink_to(first)
+            first.chmod(0o755)
+            environment = {key: value for key, value in os.environ.items() if key != "UNIBIRD_THUNDERBIRD"}
+            with unittest.mock.patch.dict(os.environ, {**environment, "PATH": str(bin_dir)}, clear=True):
+                self.assertEqual(suite.binaries(), [first.resolve()])
+
+    def test_a_binary_outside_an_unpacked_thunderbird_is_refused(self):
+        with tempfile.TemporaryDirectory() as parent:
+            wrapper = Path(parent) / "thunderbird"
+            wrapper.write_text("#!/bin/sh\n")
+            with unittest.mock.patch.dict(os.environ, {"UNIBIRD_THUNDERBIRD": str(wrapper)}):
+                with self.assertRaises(SystemExit):
+                    suite.binaries()
+            with unittest.mock.patch.dict(os.environ, {"PATH": str(Path(parent) / "empty")}, clear=True):
+                with self.assertRaises(SystemExit):
+                    suite.binaries()
 
 
 if __name__ == "__main__":

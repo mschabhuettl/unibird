@@ -87,7 +87,7 @@ nice -n 19 npm run check             # unit tests, lint, build; passes in a fres
 nice -n 19 npm run test:thunderbird  # integration tests, serial, about 40 minutes
 ```
 
-The integration tests run against local fakes: gateway, sign-in pages, 2FAuth, IMAP and SMTP servers on loopback addresses, and stand-ins for `openconnect` and `ocproxy`. They contact no service of the university. The Thunderbird paths are in `tests/thunderbird.py`; `--binary` selects another installation, `--only` single cases, `--work` where `unibird-tests/` holds the runs (default: the system's temporary directory, several hundred MB each). A passed run removes its directory; of the failed ones the latest three stay.
+The integration tests run against local fakes: gateway, sign-in pages, 2FAuth, IMAP and SMTP servers on loopback addresses, and stand-ins for `openconnect` and `ocproxy`. They contact no service of the university. The suite tests the Thunderbird installations listed in `UNIBIRD_THUNDERBIRD` (paths to the `thunderbird` binary of unpacked installations, separated by `:`), otherwise `thunderbird` from `PATH`; `--binary` selects a single one, `--only` single cases, `--work` where `unibird-tests/` holds the runs (default: the system's temporary directory, several hundred MB each). A passed run removes its directory; of the failed ones the latest three stay.
 
 `python3 scripts/build.py` produces `dist/unibird-<version>.xpi`, `dist/unibird-helper-<version>.tar.gz` and `dist/SHA256SUMS`, byte-identical for the same sources and the same Python and zlib version (verified by two builds in a row on the same machine).
 

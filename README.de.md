@@ -87,7 +87,7 @@ nice -n 19 npm run check             # Unit-Tests, Lint, Build; läuft auch in e
 nice -n 19 npm run test:thunderbird  # Integrationstests, seriell, etwa 40 Minuten
 ```
 
-Die Integrationstests laufen gegen lokale Fälschungen: Gateway, Anmeldeseiten, 2FAuth, IMAP- und SMTP-Server auf Loopback-Adressen sowie Stand-ins für `openconnect` und `ocproxy`. Sie kontaktieren keinen Dienst der Universität. Die Thunderbird-Pfade stehen in `tests/thunderbird.py`; `--binary` wählt eine andere Installation, `--only` einzelne Fälle, `--work` den Ort, an dem `unibird-tests/` die Läufe ablegt (Standard: das temporäre Verzeichnis des Systems, je mehrere hundert MB). Ein bestandener Lauf entfernt seinen Ordner; von den gescheiterten bleiben die letzten drei.
+Die Integrationstests laufen gegen lokale Fälschungen: Gateway, Anmeldeseiten, 2FAuth, IMAP- und SMTP-Server auf Loopback-Adressen sowie Stand-ins für `openconnect` und `ocproxy`. Sie kontaktieren keinen Dienst der Universität. Die Suite prüft die Thunderbird-Installationen aus `UNIBIRD_THUNDERBIRD` (Pfade zum `thunderbird`-Binär entpackter Installationen, getrennt durch `:`), sonst `thunderbird` aus dem `PATH`; `--binary` wählt eine einzelne, `--only` einzelne Fälle, `--work` den Ort, an dem `unibird-tests/` die Läufe ablegt (Standard: das temporäre Verzeichnis des Systems, je mehrere hundert MB). Ein bestandener Lauf entfernt seinen Ordner; von den gescheiterten bleiben die letzten drei.
 
 `python3 scripts/build.py` erzeugt `dist/unibird-<Version>.xpi`, `dist/unibird-helper-<Version>.tar.gz` und `dist/SHA256SUMS`, bei gleichen Quellen und gleicher Python- und zlib-Version byteidentisch (geprüft durch zwei Builds hintereinander auf derselben Maschine).
 

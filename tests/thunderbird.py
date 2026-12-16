@@ -28,8 +28,6 @@ TESTS = ROOT / "tests"
 sys.path.insert(0, str(ROOT / "scripts"))
 from package import addon_entries  # noqa: E402
 
-BINARIES = [Path("/mnt/data/tb-proxy-FP62/dl/esr140/thunderbird/thunderbird"),
-            Path("/mnt/data/tb-proxy-FP62/dl/rel/thunderbird/thunderbird")]
 ADDON_ID = "unibird@mschabhuettl.github.io"
 UNI, OTHER, UNI_NAME = "127.0.0.2", "127.0.0.3", "mail.uni.test"
 ENV_PREFS = {
@@ -978,6 +976,20 @@ class NotExercised(AssertionError):
     """The take-over run ended before any connection went through the foreign server."""
 
 
+def binaries():
+    """The Thunderbird installations to test: UNIBIRD_THUNDERBIRD, paths separated like PATH, else
+    thunderbird on PATH. Each must be the binary of an unpacked Thunderbird, as its directory is copied."""
+    listed = os.environ.get("UNIBIRD_THUNDERBIRD")
+    found = shutil.which("thunderbird")
+    paths = [Path(item).resolve() for item in listed.split(os.pathsep) if item] if listed else [Path(found).resolve()] if found else []
+    if not paths:
+        raise SystemExit("no Thunderbird: set UNIBIRD_THUNDERBIRD or put thunderbird on PATH")
+    for path in paths:
+        if not (path.parent / "application.ini").is_file():
+            raise SystemExit(f"{path}: not the binary of an unpacked Thunderbird (no application.ini beside it)")
+    return paths
+
+
 def work_directory(parent):
     """A fresh run directory; all runs share one parent, unibird-tests."""
     base = Path(parent or tempfile.gettempdir()) / "unibird-tests"
@@ -1007,6 +1019,7 @@ def main():
     args = parser.parse_args()
     modes = args.only.split(",") if args.only else MODES
     assert set(modes) <= set(MODES), modes
+    sources = [args.binary] if args.binary else binaries()
     work = work_directory(args.work)
     passed = False
     print(f"Artifacts: {work}", flush=True)
@@ -1035,8 +1048,8 @@ def main():
 
     services = start_services()
     try:
-        for source in [args.binary] if args.binary else BINARIES:
-            app = work / ("app-" + source.parents[1].name)
+        for index, source in enumerate(sources):
+            app = work / f"app-{index}-{source.parents[1].name}"
             shutil.copytree(source.parent, app)
             (app / "distribution").mkdir(exist_ok=True)
             (app / "distribution/policies.json").write_text(json.dumps(
