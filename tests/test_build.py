@@ -91,9 +91,10 @@ class PublicationTests(unittest.TestCase):
 
     def test_packages_are_clean(self):
         subprocess.run([sys.executable, ROOT / "scripts/build.py"], cwd=ROOT, check=True, capture_output=True)
-        with zipfile.ZipFile(ROOT / "dist/unibird-0.1.0.xpi") as archive:
+        version = json.loads((ROOT / "addon/manifest.json").read_text())["version"]
+        with zipfile.ZipFile(ROOT / f"dist/unibird-{version}.xpi") as archive:
             for name in archive.namelist():
                 self.check(name, archive.read(name), "xpi")
-        with tarfile.open(ROOT / "dist/unibird-helper-0.1.0.tar.gz") as archive:
+        with tarfile.open(ROOT / f"dist/unibird-helper-{version}.tar.gz") as archive:
             for member in archive.getmembers():
                 self.check(member.name, archive.extractfile(member).read(), "helper archive")
