@@ -38,7 +38,8 @@ class BuildTests(unittest.TestCase):
 
     def test_every_german_document_has_an_english_one_with_as_many_headings(self):
         headings = lambda path: len(re.findall(r"^#", re.sub(r"(?ms)^```.*?^```", "", path.read_text()), re.M))
-        german = sorted(path for path in ROOT.rglob("*.de.md") if not {"node_modules", "material", ".claude", "dist"} & set(path.parts))
+        german = sorted(ROOT / name for name in subprocess.run(["git", "ls-files", "*.de.md"], cwd=ROOT, check=True,
+                                                               capture_output=True, text=True).stdout.split())
         self.assertTrue(german)
         for path in german:
             english = path.with_name(path.name.replace(".de.md", ".md"))
@@ -46,7 +47,7 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(headings(path), headings(english), f"{path.relative_to(ROOT)} and its English counterpart differ in headings")
 
 
-FORBIDDEN_PATHS = ("material/", "test-results/", "prefs.js", "user.js", "logins.json",
+FORBIDDEN_PATHS = ("test-results/", "prefs.js", "user.js", "logins.json",
                    "key4.db", "cert9.db", "cookies.sqlite", ".log", ".pem", ".key", "__pycache__", "node_modules/")
 FORBIDDEN_TEXT = [b"-----BEGIN", b"/home/"]
 # An internal account prefix, kept only as a hash: six bytes and a backslash.
@@ -74,6 +75,10 @@ class PublicationTests(unittest.TestCase):
         for text in FORBIDDEN_TEXT:
             self.assertFalse(text in data, f"{where}: {text!r} in {name}")
         self.assertFalse(has_forbidden_prefix(data), f"{where}: internal account prefix in {name}")
+
+    def test_no_tracked_file_is_ignored(self):
+        # Whatever git is told to ignore, in the repository or locally, stays out of it.
+        self.assertEqual(self.git("ls-files", "--cached", "--ignored", "--exclude-standard").decode(), "")
 
     def test_git_history_is_clean(self):
         for commit in self.git("rev-list", "--all").split():
