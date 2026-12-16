@@ -7,6 +7,8 @@
 - If the helper is missing, the button's window names the release page; the help text about the helper is easier to understand.
 - An identity without an address or an outgoing server without a name no longer blocks university connections; the assignment is now saved only when it changes.
 - If a check fails, only university hosts stay blocked until a check succeeds; a notification during a successful check no longer blocks anything.
+- After connecting, the first mail check may ask for a missing password; the periodic check never asks.
+- Documentation in English, with German versions alongside (`README.de.md`, `docs/*.de.md`); install and uninstall messages in English, in German in a German environment.
 - README: installation section with a pointer to the release page.
 
 ## 0.1.0
