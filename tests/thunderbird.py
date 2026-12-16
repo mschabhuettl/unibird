@@ -761,6 +761,8 @@ class Suite:
         assert len(starts) == 1 and starts[0]["token_ok"] and starts[0]["args_ok"], starts
         connected = next(r for r in records if "connected" in r)
         assert connected["connected"] == "connected" and connected["expires"], connected
+        assert {"badge": "✓", "title": "UniBird: Connected"} in records, [r for r in records if "badge" in r]
+        assert {"badgeExpired": "!"} in records, [r for r in records if "badgeExpired" in r]
         messages = [e for e in events if e["kind"] == "message" and e["host"] == UNI]
         assert len(messages) == 1 and messages[0]["peer"] == "127.0.0.9" and messages[0]["tls"], messages
         ended = next(e["time"] for e in events if e["kind"] == "openconnect_end")

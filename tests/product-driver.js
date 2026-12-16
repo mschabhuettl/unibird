@@ -70,11 +70,15 @@ async function blockedWindows() {
   await login;
   log({ connected: state.key, expires: state.expires });
   await pause(3000);
+  // The toolbar button as Thunderbird holds it, a second after the state was taken.
+  log({ badge: await browser.browserAction.getBadgeText({}), title: await browser.browserAction.getTitle({}) });
   await browser.compose.sendMessage(draft.id, { mode: "sendNow" });
   log({ sentAfterConnect: true });
   // The test runner ends the stand-in session now; the 10 s status check must notice.
   await waitFor(() => state.key === "expired", "session end", 75);
   log({ expired: Date.now() / 1000 });
+  await pause(1500);
+  log({ badgeExpired: await browser.browserAction.getBadgeText({}) });
   await browser.unibird.testBiff();
   await pause(40000);
   await browser.unibird.testBiff();
