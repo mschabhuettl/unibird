@@ -8,6 +8,14 @@ import shutil
 import sys
 import time
 
+# Messages in English, in German where the environment asks for German messages.
+GERMAN = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "").startswith("de")
+
+
+def say(english, german):
+    return german if GERMAN else english
+
+
 root = Path.home() / ".local/lib/unibird"
 state = Path.home() / ".local/state/unibird"
 installed = str(root / "unibird.py").encode()
@@ -31,8 +39,10 @@ if os.path.lexists(state):
     try:
         module.private_directory(state, create=False)
     except module.UnsafeDirectory as error:
-        sys.exit(f"UniBird: {error} ist kein eigenes Verzeichnis (Verweis, Datei, anderer Besitzer oder Schreibrecht "
-                 f"für andere). Helfer und Manifest sind entfernt; {state} bleibt unangetastet. Prüfe es mit ls -ld.")
+        sys.exit(say(f"UniBird: {error} is not a directory of your own (a link, a file, another owner or write access "
+                     f"for others). Helper and manifest are removed; {state} is left untouched. Check it with ls -ld.",
+                     f"UniBird: {error} ist kein eigenes Verzeichnis (Verweis, Datei, anderer Besitzer oder Schreibrecht "
+                     f"für andere). Helfer und Manifest sind entfernt; {state} bleibt unangetastet. Prüfe es mit ls -ld."))
     # Supervisors and tunnels end in order; the lock is held until their directory is gone.
     lock = module.shutdown(state)
     shutil.rmtree(state, ignore_errors=True)
@@ -41,4 +51,4 @@ deadline = time.monotonic() + 30
 while time.monotonic() < deadline and any(module.process_stat(pid) == stat for pid, stat in launched):
     time.sleep(.1)
 shutil.rmtree(state, ignore_errors=True)
-print("UniBird-Helfer entfernt.")
+print(say("UniBird helper removed.", "UniBird-Helfer entfernt."))

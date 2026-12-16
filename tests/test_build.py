@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 import hashlib
+import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -17,7 +19,8 @@ class BuildTests(unittest.TestCase):
             return {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                     for path in (ROOT / "dist").iterdir() if path.suffix in (".xpi", ".gz")}
         self.assertEqual(build(), build())
-        with zipfile.ZipFile(ROOT / "dist/unibird-0.1.0.xpi") as archive:
+        version = json.loads((ROOT / "addon/manifest.json").read_text())["version"]
+        with zipfile.ZipFile(ROOT / f"dist/unibird-{version}.xpi") as archive:
             names = archive.namelist()
             self.assertIn("manifest.json", names)
             self.assertIn(b"var UNIVERSITY", archive.read("experiment/api.js"))
@@ -29,9 +32,18 @@ class BuildTests(unittest.TestCase):
                         "_locales/de/messages.json", "_locales/en/messages.json"}
             self.assertEqual(set(names), expected)
             self.assertEqual(len(names), len(set(names)))
-        with tarfile.open(ROOT / "dist/unibird-helper-0.1.0.tar.gz") as archive:
+        with tarfile.open(ROOT / f"dist/unibird-helper-{version}.tar.gz") as archive:
             self.assertEqual({Path(name).name for name in archive.getnames()},
-                             {"unibird.py", "install.py", "uninstall.py", "README.md", "LICENSE"})
+                             {"unibird.py", "install.py", "uninstall.py", "README.md", "README.de.md", "LICENSE"})
+
+    def test_every_german_document_has_an_english_one_with_as_many_headings(self):
+        headings = lambda path: len(re.findall(r"^#", re.sub(r"(?ms)^```.*?^```", "", path.read_text()), re.M))
+        german = sorted(path for path in ROOT.rglob("*.de.md") if not {"node_modules", "material", ".claude", "dist"} & set(path.parts))
+        self.assertTrue(german)
+        for path in german:
+            english = path.with_name(path.name.replace(".de.md", ".md"))
+            self.assertTrue(english.exists(), f"{path.relative_to(ROOT)} has no English counterpart")
+            self.assertEqual(headings(path), headings(english), f"{path.relative_to(ROOT)} and its English counterpart differ in headings")
 
 
 FORBIDDEN_PATHS = ("material/", "test-results/", "prefs.js", "user.js", "logins.json",

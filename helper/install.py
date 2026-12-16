@@ -8,8 +8,16 @@ from pathlib import Path
 import shutil
 import sys
 
+# Messages in English, in German where the environment asks for German messages.
+GERMAN = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "").startswith("de")
+
+
+def say(english, german):
+    return german if GERMAN else english
+
+
 if sys.platform != "linux":
-    sys.exit("UniBird: Der Helfer unterstützt ausschließlich Linux.")
+    sys.exit(say("UniBird: the helper supports Linux only.", "UniBird: Der Helfer unterstützt ausschließlich Linux."))
 # Thunderbird runs the helper as this user: nobody else may be able to replace it.
 os.umask(0o077)
 
@@ -23,10 +31,14 @@ def private_directory(path):
     try:
         helper.private_directory(path)
     except helper.UnsafeDirectory as error:
-        sys.exit(f"UniBird: {error} ist kein eigenes Verzeichnis, nur für dich beschreibbar (Verweis, Datei, "
-                 f"anderer Besitzer, Schreibrecht für andere oder eine ACL). Installation abgebrochen. "
-                 f"Prüfe es mit ls -ld und getfacl; ein eigenes Verzeichnis wird mit chmod go-w sicher, "
-                 f"alles andere ersetze durch ein neues Verzeichnis. Liegt UniBird darin, lösche es und installiere neu.")
+        sys.exit(say(f"UniBird: {error} is not a directory of your own that only you can write to (a link, a file, "
+                     f"another owner, write access for others or an ACL). Installation stopped. "
+                     f"Check it with ls -ld and getfacl; chmod go-w makes a directory of your own safe, "
+                     f"replace anything else with a new directory. If UniBird is in it, delete it and install again.",
+                     f"UniBird: {error} ist kein eigenes Verzeichnis, nur für dich beschreibbar (Verweis, Datei, "
+                     f"anderer Besitzer, Schreibrecht für andere oder eine ACL). Installation abgebrochen. "
+                     f"Prüfe es mit ls -ld und getfacl; ein eigenes Verzeichnis wird mit chmod go-w sicher, "
+                     f"alles andere ersetze durch ein neues Verzeichnis. Liegt UniBird darin, lösche es und installiere neu."))
 
 
 root = Path.home() / ".local/lib/unibird"
@@ -37,7 +49,8 @@ private_directory(manifest.parent)
 private_directory(Path.home() / ".local/state/unibird")
 for target in (manifest, root / "unibird.py"):
     if target.is_dir() and not target.is_symlink():
-        sys.exit(f"UniBird: {target} ist ein Verzeichnis. Installation abgebrochen. Entferne es und installiere neu.")
+        sys.exit(say(f"UniBird: {target} is a directory. Installation stopped. Remove it and install again.",
+                     f"UniBird: {target} ist ein Verzeichnis. Installation abgebrochen. Entferne es und installiere neu."))
 # Removing first replaces a planted link instead of writing through it.
 (root / "unibird.py").unlink(missing_ok=True)
 shutil.copyfile(Path(__file__).with_name("unibird.py"), root / "unibird.py")
@@ -48,13 +61,14 @@ manifest.write_text(json.dumps({
     "path": str(root / "unibird.py"), "type": "stdio",
     "allowed_extensions": ["unibird@mschabhuettl.github.io"]
 }, indent=2) + "\n")
-print("UniBird-Helfer installiert. Thunderbird neu starten.")
+print(say("UniBird helper installed. Restart Thunderbird.", "UniBird-Helfer installiert. Thunderbird neu starten."))
 missing = []
 if not shutil.which("openconnect"):
     missing.append("openconnect")
 if not (shutil.which("ocproxy") or shutil.which("tunsocks")):
     missing.append("ocproxy")
 if missing:
-    print("Fehlt: " + ", ".join(missing))
-    print("Arch Linux: openconnect (Repository), ocproxy (AUR).")
-    print("Fedora: openconnect, ocproxy. Falls nicht verfügbar: tunsocks als Proxy-Ersatz.")
+    print(say("Missing: ", "Fehlt: ") + ", ".join(missing))
+    print(say("Arch Linux: openconnect (repository), ocproxy (AUR).", "Arch Linux: openconnect (Repository), ocproxy (AUR)."))
+    print(say("Fedora: openconnect, ocproxy. If not available: tunsocks in place of the proxy.",
+              "Fedora: openconnect, ocproxy. Falls nicht verfügbar: tunsocks als Proxy-Ersatz."))

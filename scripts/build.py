@@ -26,7 +26,7 @@ with zipfile.ZipFile(xpi, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
 buffer = io.BytesIO()
 with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
     paths = [ROOT / "helper" / name for name in ("unibird.py", "install.py", "uninstall.py")]
-    paths += [ROOT / "LICENSE", ROOT / "README.md"]
+    paths += [ROOT / "LICENSE", ROOT / "README.md", ROOT / "README.de.md"]
     for path in paths:
         data = path.read_bytes()
         info = tarfile.TarInfo(f"unibird-helper-{version}/{path.name}")

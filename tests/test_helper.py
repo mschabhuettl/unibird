@@ -63,6 +63,21 @@ class ProtocolTests(unittest.TestCase):
         with patch.object(host.shutil, "which", return_value=None):
             self.assertEqual(host.Tunnel().status()["missing"], ["openconnect", "ocproxy"])
 
+    def test_install_and_uninstall_speak_english_and_german_in_a_german_environment(self):
+        for env_lang, expected in ((dict(LANG="C.UTF-8"), ("UniBird helper installed", "Missing: openconnect, ocproxy", "UniBird helper removed")),
+                                   (dict(LANG="de_AT.UTF-8"), ("UniBird-Helfer installiert", "Fehlt: openconnect, ocproxy", "UniBird-Helfer entfernt")),
+                                   (dict(LANG="de_AT.UTF-8", LC_MESSAGES="en_GB.UTF-8"), ("UniBird helper installed", "Missing:", "UniBird helper removed")),
+                                   (dict(LANG="en_GB.UTF-8", LC_ALL="de_DE.UTF-8"), ("UniBird-Helfer installiert", "Fehlt:", "UniBird-Helfer entfernt"))):
+            with self.subTest(**env_lang), tempfile.TemporaryDirectory() as home:
+                env = {key: value for key, value in os.environ.items() if not key.startswith("LC_") and key != "LANG"}
+                # No openconnect, ocproxy or tunsocks on this PATH.
+                env.update(env_lang, HOME=home, PATH=home)
+                installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True, text=True).stdout
+                removed = subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True, text=True).stdout
+                self.assertIn(expected[0], installed)
+                self.assertIn(expected[1], installed)
+                self.assertIn(expected[2], removed)
+
     def test_install_manifest(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, HOME=home)
@@ -1126,7 +1141,7 @@ class UninstallTests(unittest.TestCase):
             state.write_text("kept")
             result = subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0, "a file at the state path was passed over")
-            self.assertIn("unangetastet", result.stderr)
+            self.assertIn("left untouched", result.stderr)
             self.assertEqual(state.read_text(), "kept")
 
     def test_a_helper_waiting_for_the_lock_while_it_is_removed_starts_no_supervisor(self):
