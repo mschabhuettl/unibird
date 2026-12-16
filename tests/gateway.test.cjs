@@ -97,3 +97,10 @@ test("only a complete answer with its session token at the top and no error sign
     await assert.rejects(gateway.signIn(() => {}, new AbortController().signal), /gateway_error/, name);
   }
 });
+test("the helper names the same AnyConnect version as the add-on", () => {
+  const context = vm.createContext({});
+  vm.runInContext(fs.readFileSync("addon/university.js", "utf8") + ";this.U = UNIVERSITY;", context);
+  const helper = fs.readFileSync("helper/unibird.py", "utf8").match(/"--useragent", "([^"]+)"/);
+  assert.ok(helper, "the helper passes no User-Agent");
+  assert.equal(helper[1], context.U.userAgent);
+});
