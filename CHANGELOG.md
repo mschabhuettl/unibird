@@ -6,7 +6,8 @@
 - The settings page confirms the account choice right next to the selection and, for automatic sign-in, shows only the fields of the chosen code source.
 - If the helper is missing, the button's window names the release page; the help text about the helper is easier to understand.
 - An identity without an address or an outgoing server without a name no longer blocks university connections; the assignment is now saved only when it changes.
-- If a check fails, only university hosts stay blocked until a check succeeds; a notification during a successful check no longer blocks anything.
+- If a check fails, only university hosts stay blocked until a check succeeds. A change reported during the filter's check is checked once more before the decision; if it is still unsettled, university hosts stay blocked, and a university endpoint that no rule covers waits for a settled check.
+- An entry in Thunderbird's "No proxy for" list that covers a university endpoint is detected, read as Thunderbird reads it: a warning beside the state names the entry, open IMAP connections are closed whenever the list changes, no mail is fetched and university mail is held at sending until the entry is gone.
 - After connecting, the first mail check may ask for a missing password; the periodic check never asks.
 - Documentation in English, with German versions alongside (`README.de.md`, `docs/*.de.md`); install and uninstall messages in English, in German in a German environment.
 - README: installation section with a pointer to the release page.
