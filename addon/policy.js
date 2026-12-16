@@ -8,75 +8,166 @@ var Policy = {
     return rules.some(rule => rule.host === host.toLowerCase() && rule.port === port);
   },
   // The entry of Thunderbird's "No proxy for" list (network.proxy.no_proxies_on) that sends this
-  // host and port direct whatever a filter decides, or null. Parsed and applied step by step as
-  // nsProtocolProxyService (LoadHostFilters, CanUseProxy) does; line breaks also separate entries.
+  // host and port direct whatever a filter decides, or null. A port of nsProtocolProxyService's
+  // LoadHostFilters and CanUseProxy with the parts of mozilla::Tokenizer, ToInteger and NSPR's
+  // PR_StringToNetAddr they use; identical in Thunderbird 140 and 162.
   bypassedBy(list, host, port) {
-    // An IPv4 or IPv6 address as a 128-bit number, IPv4 mapped as ::ffff:a.b.c.d; null for a name.
-    const address = text => {
-      const v4 = text.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-      if (v4) return v4.slice(1).some(part => Number(part) > 255) ? null :
-        (0xffffn << 32n) + v4.slice(1).reduce((sum, part) => sum * 256n + BigInt(part), 0n);
-      if (!text.includes(":") || !/^[0-9a-f:.]+$/i.test(text)) return null;
-      let tail = [];
-      let rest = text;
-      const embedded = rest.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
-      if (embedded) {
-        const value = address(embedded[2]);
-        if (value === null) return null;
-        tail = [Number((value >> 16n) & 0xffffn), Number(value & 0xffffn)];
-        rest = embedded[1].endsWith("::") ? embedded[1] : embedded[1].slice(0, -1);
+    // nsTSubstring::ToInteger, radix 10: the value, or null where it reports an error.
+    const toInteger = text => {
+      let at = 0, negate = false;
+      for (;;) {
+        if (at >= text.length) return null;
+        const char = text[at++];
+        if (/[0-9a-fA-F]/.test(char)) { at--; break; }
+        if (char === "-") negate = true;
       }
-      const halves = rest.split("::");
-      if (halves.length > 2) return null;
-      const groups = half => (half ? half.split(":") : []);
-      const head = groups(halves[0]), back = halves.length === 2 ? groups(halves[1]) : [];
-      const fill = 8 - head.length - back.length - tail.length;
-      if (halves.length === 1 ? fill !== 0 : fill < 1) return null;
-      const all = [...head, ...Array(halves.length === 2 ? fill : 0).fill("0"), ...back].map(group => (/^[0-9a-f]{1,4}$/i.test(group) ? parseInt(group, 16) : NaN));
-      if (all.some(Number.isNaN)) return null;
-      return [...all, ...tail].reduce((sum, group) => (sum << 16n) + BigInt(group), 0n);
+      let value = 0;
+      for (; at < text.length; at++) {
+        const char = text[at];
+        if (/[0-9]/.test(char)) value = value * 10 + Number(char);
+        else if (/[a-fA-F]/.test(char)) return null;
+        else if (/[xX]/.test(char) && value === 0) continue;
+        else break;
+        if (value > 0x7fffffff) return null;
+      }
+      return negate ? -value : value;
     };
-    const integer = text => (/^[+-]?\d+$/.test(text) ? Number(text) : null);
-    const target = address(host.replace(/^\[(.*)\]$/, "$1"));
+    // pr_inet_aton (BSD inet_aton): parts in decimal, octal or hex; trailing white space allowed.
+    const inetAton = text => {
+      const parts = [];
+      let at = 0;
+      for (;;) {
+        if (!/[0-9]/.test(text[at] ?? "")) return null;
+        let base = 10, value = 0, digit = false;
+        if (text[at] === "0") {
+          at++;
+          if (/[xX]/.test(text[at] ?? "")) { base = 16; at++; } else { base = 8; digit = true; }
+        }
+        for (;; at++) {
+          const char = text[at] ?? "";
+          if (/[0-9]/.test(char)) {
+            if (base === 8 && /[89]/.test(char)) return null;
+            value = (value * base + Number(char)) >>> 0;
+          } else if (base === 16 && /[0-9a-fA-F]/.test(char)) value = (value * 16 + parseInt(char, 16)) >>> 0;
+          else break;
+          digit = true;
+        }
+        if (!digit) return null;
+        if (text[at] !== ".") { parts.push(value); break; }
+        if (parts.length >= 3 || value > 0xff) return null;
+        parts.push(value);
+        at++;
+      }
+      if (at < text.length && !/[\t\n\v\f\r ]/.test(text[at])) return null;
+      const last = parts.pop();
+      if (last >= 2 ** (8 * (4 - parts.length))) return null;
+      return parts.reduce((sum, part, index) => sum + part * 2 ** (8 * (3 - index)), last);
+    };
+    // NSPR's StringToV6Addr: eight 16-bit groups, or null.
+    const v6 = text => {
+      const groups = [];
+      let at = 0, gap = -1, value = 0;
+      const hex = char => (/^[0-9a-fA-F]$/.test(char ?? "") ? parseInt(char, 16) : null);
+      if (text[0] === ":") {
+        if (text[1] !== ":") return null;
+        at = 2;
+        groups.push(0);
+        gap = 1;
+      }
+      while (at < text.length) {
+        if (groups.length === 8) return null;
+        if (text[at] === ":") {
+          if (gap !== -1) return null;
+          groups.push(0);
+          gap = groups.length;
+          at++;
+          continue;
+        }
+        let length = 0;
+        for (value = 0; length < 4 && hex(text[at]) !== null; length++) value = value * 16 + hex(text[at++]);
+        if (text[at] === ".") {
+          if (length === 0) return null;
+          break;
+        }
+        if (text[at] === ":") {
+          at++;
+          if (at >= text.length) return null;
+        } else if (at < text.length) return null;
+        groups.push(value);
+      }
+      if (text[at] === ".") {
+        if (groups.length > 6) return null;
+        if (value > 0x255 || (value & 0xf0) > 0x90 || (value & 0xf) > 9) return null;
+        const bytes = [(value >> 8) * 100 + ((value >> 4) & 0xf) * 10 + (value & 0xf)];
+        for (let part = 0; part < 3; part++) {
+          at++;
+          let byte = hex(text[at++]);
+          if (byte === null || byte > 9) return null;
+          while (/[0-9]/.test(text[at] ?? "")) {
+            byte = byte * 10 + Number(text[at++]);
+            if (byte > 255) return null;
+          }
+          if (part < 2 ? text[at] !== "." : at < text.length) return null;
+          bytes.push(byte);
+        }
+        groups.push(bytes[0] * 256 + bytes[1], bytes[2] * 256 + bytes[3]);
+      }
+      if (gap !== -1) groups.splice(gap, 0, ...Array(8 - groups.length).fill(0));
+      else if (groups.length !== 8) return null;
+      return groups;
+    };
+    // PR_StringToNetAddr as a 128-bit number with IPv4 mapped, and whether it was IPv4; null for
+    // anything else. With a scope id ("%") it asks getaddrinfo, which takes no IPv4 and depends
+    // on the interfaces for IPv6; read here as IPv6 without the scope, so it counts in doubt.
+    const address = text => {
+      if (!text) return null;
+      const four = text.includes("%") ? null : inetAton(text);
+      if (four !== null) return { value: (0xffffn << 32n) + BigInt(four), four: true };
+      const groups = v6(text.split("%")[0]);
+      return groups && { value: groups.reduce((sum, group) => (sum << 16n) + BigInt(group), 0n), four: false };
+    };
+    const unbracket = text => (text.startsWith("[") && text.endsWith("]") ? text.slice(1, -1) : text);
+    const masked = (value, length) => (length >= 128 ? value : value & (((1n << BigInt(length)) - 1n) << BigInt(128 - length)));
+    if (!host) return null;
+    const target = address(unbracket(host));
     host = host.toLowerCase();
-    for (const entry of list.split(/[\s,]+/).filter(Boolean)) {
-      // Host, mask and port as the tokenizer claims them.
-      let hostText = "", maskText = "", portText = "", segment = "", ipv6 = false, inPort = false, inMask = false;
+    let local = null;
+    for (const entry of list.split(/[ \t,]+/).filter(Boolean)) {
+      // Host, mask and port as LoadHostFilters claims them.
+      let hostText = "", maskText = "", portText = "", segment = "", inV6 = false, inPort = false, inMask = false;
       for (const char of entry) {
-        if (char === "[") { ipv6 = true; segment += char; continue; }
-        if (!ipv6 && char === ":") {
+        if (char === "[") inV6 = true;
+        else if (char === "]") inV6 = false;
+        if (!inV6 && char === ":") {
           if (inMask) maskText = segment; else hostText = segment;
           segment = "";
           inPort = true;
-          continue;
-        }
-        if (char === "/") { hostText = segment; segment = ""; inMask = true; continue; }
-        if (char === "]") ipv6 = false;
-        segment += char;
+        } else if (char === "/") {
+          hostText = segment;
+          segment = "";
+          inMask = true;
+        } else segment += char;
       }
-      if (!inPort && !inMask) hostText = segment; else if (inPort) portText = segment; else maskText = segment;
+      if (inPort) portText = segment; else if (inMask) maskText = segment; else hostText = segment;
       if (!hostText) continue;
-      if (hostText.toLowerCase() === "<local>") {
-        if (target === null && !host.includes(".")) return entry;
-        continue;
-      }
-      const filterPort = integer(portText) ?? 0;
+      if (hostText.toLowerCase() === "<local>") { local ??= entry; continue; }
+      const filterPort = toInteger(portText) ?? 0;
       if (filterPort && filterPort !== port) continue;
-      const network = address(hostText.replace(/^\[(.*)\]$/, "$1"));
-      if (network !== null) {
-        let mask = integer(maskText) ?? 128;
-        if (mask === 0) continue;
-        if (/^\d/.test(hostText) && mask <= 32) mask += 96;
-        mask = Math.max(0, Math.min(128, mask));
-        const keep = mask === 0 ? 0n : ((1n << BigInt(mask)) - 1n) << BigInt(128 - mask);
-        if (target !== null && (target & keep) === (network & keep)) return entry;
+      const network = address(unbracket(hostText));
+      if (network) {
+        // mask_len is 16 bits wide; 0 is refused, an IPv4 mask up to 32 is moved past the prefix.
+        let length = (toInteger(maskText) ?? 128) & 0xffff;
+        if (length === 0) continue;
+        if (network.four && length <= 32) length += 96;
+        if (target && masked(target.value, length) === masked(network.value, length)) return entry;
         continue;
       }
-      if (target !== null) continue;
+      if (target) continue;
       const name = (hostText.startsWith("*") ? hostText.slice(1) : hostText).toLowerCase();
-      if (!name || host.length < name.length || !host.endsWith(name)) continue;
+      if (!name || !host.endsWith(name)) continue;
       if (name.startsWith(".") || host.length === name.length || host[host.length - name.length - 1] === ".") return entry;
     }
-    return null;
+    // "<local>" is checked before the list: names without a dot.
+    return local && !target && !host.includes(".") ? local : null;
   },
 };

@@ -76,3 +76,33 @@ test("a \"No proxy for\" entry is matched as Thunderbird parses and applies it",
     ["[::ffff:127.0.0.0]/104", "127.0.0.2", 993, "[::ffff:127.0.0.0]/104"],
   ]) assert.equal(policy.bypassedBy(list, target, port), expected, `${JSON.stringify(list)} for ${target}:${port}`);
 });
+test("Policy.bypassedBy agrees with a transcription of Thunderbird's parser on random lists", () => {
+  const { bypassed } = require("./no-proxy-oracle.cjs");
+  let seed = 0x5eed1234;
+  const random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const pick = items => items[Math.floor(random() * items.length)];
+  const names = ["email.uni-graz.at", "EMAIL.Uni-Graz.AT", "uni-graz.at", ".uni-graz.at", "*.uni-graz.at", "*uni-graz.at", "**.uni-graz.at",
+    ".email.uni-graz.at", "graz.at", "ni-graz.at", "mail.uni-graz.at", "*", "**", ".", "*.", "<local>", "<LOCAL>", "intranet", "imap://email.uni-graz.at/",
+    "127.0.0.2", "127.2", "0x7f.0.0.2", "0177.0.0.2", "2130706434", "127.0.0.0", "10.0.0.0", "::1", "[::1]", "[::ffff:127.0.0.2]", "::ffff:7f00:2",
+    "[2001:db8::]", "2001:db8::", "fe80::1%25eth0", "", "x"];
+  const suffixes = ["", "", "", ":993", ":587", ":0", ":", ":imaps", ":993z", ":p993", ":-993", ":+993", ":99999999999", ":x993",
+    "/8", "/24", "/0", "/", "/104", "/120", "/33", "/65536", "/65544", "/-1", "/8:993", ":993/8", "/", "]", "["];
+  const separators = [",", " ", "\t", "\n", "\r\n", ", ", ",,", "", " ,\t"];
+  const noise = "[]:/.*,-x0129af<> \t\n%";
+  const hosts = ["email.uni-graz.at", "uni-graz.at", "intranet", "127.0.0.2", "::1", "2001:db8::5", "::ffff:127.0.0.2"];
+  const misses = [], broad = [];
+  for (let round = 0; round < 300000; round++) {
+    let list = "";
+    for (let n = 1 + Math.floor(random() * 3); n > 0; n--) {
+      let entry = pick(names) + pick(suffixes);
+      if (random() < 0.15) { const at = Math.floor(random() * (entry.length + 1)); entry = entry.slice(0, at) + pick(noise) + entry.slice(at); }
+      list += (list ? pick(separators) : "") + entry;
+    }
+    const host = pick(hosts), port = pick([993, 587, 465]);
+    const expected = bypassed(list, host, port), actual = policy.bypassedBy(list, host, port) !== null;
+    if (expected && !actual) misses.push([list, host, port]);
+    if (!expected && actual) broad.push([list, host, port]);
+  }
+  assert.deepEqual(misses.slice(0, 5), [], `${misses.length} entries Thunderbird applies were missed`);
+  assert.deepEqual(broad.slice(0, 5), [], `${broad.length} entries Thunderbird ignores were counted`);
+});
