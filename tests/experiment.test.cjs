@@ -1090,16 +1090,97 @@ test("the candidates' mapping is stored only when it changed", async () => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(saves, 0, "an unchanged mapping was stored again");
 });
-test("a notification during the filter's own working check blocks nothing", async () => {
+test("a notification during the filter's own working check blocks nothing that matches a rule, and no foreign host", async () => {
   const f = fixture();
-  f.changed("mail.server.server1.port");
+  await f.api.choose("account1", true);
+  const connected = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await connected, true);
+  const decide = (host, port) => new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: host, port } }, null, { onProxyFilterResult: resolve }));
   // Fires in the filter's check: a nested notification from a pref the check itself causes.
-  let once = true;
-  f.reads.hook = () => { if (once) { once = false; f.changed("mail.smtp.defaultserver"); } };
-  assert.equal(await outsideRules(f), true, "a university decision was blocked though no check failed");
-  assert.equal(once, false);
-  f.reads.hook = null;
+  const identities = f.account.identities;
+  let once = false;
+  Object.defineProperty(f.account, "identities", { configurable: true, get() { if (once) { once = false; f.changed("mail.smtp.defaultserver"); } return identities; } });
+  const nested = () => { once = true; };
+  for (const [host, port, expected] of [["mail.test", 993, 1080], ["other.test", 443, null]]) {
+    f.changed("mail.server.server1.port");
+    nested();
+    const result = await decide(host, port);
+    assert.equal(result === null ? null : result.port, expected, `${host}:${port}`);
+    assert.equal(once, false, "the notification never came");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  // A university endpoint that no rule covers waits for a settled check.
+  f.changed("mail.server.server1.port");
+  nested();
+  assert.equal((await decide("mail.test", 2700))?.port, 43210, "an endpoint no rule covers went direct after an unsettled check");
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await decide("mail.test", 2700), null, "the block outlasted the settled check");
+});
+// Every pair of calls inside one filter decision: Thunderbird tells of a new identity at call i
+// and holds it only at call j, with no second notification. Property reads on the accounts,
+// their servers and identities count as calls.
+test("an identity told of during a decision and held only later never goes direct, and nothing stays blocked", { timeout: 600000 }, async () => {
+  const third = () => ({ key: "account3", incomingServer: { key: "server3", type: "imap", hostName: "mail.test", username: "third", prettyName: "Third", port: 1993, socketType: 3, closeCachedConnections() {}, performBiff() {} },
+    identities: [{ key: "id5", email: "third@private.test" }] });
+  const counting = (accounts, tick) => {
+    const cache = new WeakMap();
+    const wrap = value => {
+      if (value === null || typeof value !== "object") return value;
+      if (Array.isArray(value)) return value.map(wrap);
+      if (!cache.has(value)) cache.set(value, new Proxy(value, { get(target, name) { if (typeof name !== "symbol") tick(); const item = target[name]; return typeof item === "function" ? item.bind(target) : wrap(item); } }));
+      return cache.get(value);
+    };
+    for (let index = 0; index < accounts.length; index++) accounts[index] = wrap(accounts[index]);
+  };
+  const states = {
+    candidates: async tick => { let target; const f = fixture({ before: ({ accounts }) => { target = third(); accounts.push(target); counting(accounts, tick); } }); return { f, target, pref: "mail.account.account3.identities" }; },
+    confirmed: async tick => { let target; const f = fixture({ before: ({ accounts, account }) => { target = account; counting(accounts, tick); } });
+      await f.api.choose("account1", true); const connected = f.api.setPort(1080); f.pendingProbes.shift()(); await connected; return { f, target, pref: "mail.account.account1.identities" }; },
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const report = [];
+  for (const [name, make] of Object.entries(states)) {
+    const run = async (i, j) => {
+      let active = false, count = 0, fired = 0;
+      const state = await make(() => {
+        if (!active) return;
+        count++;
+        if (count !== i && count !== j) return;
+        active = false;
+        fired++;
+        if (count === i) state.f.changed(state.pref);
+        else state.target.identities.push({ key: "id9", email: "new@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+        active = true;
+      });
+      await settle();
+      const { f } = state;
+      // A change is pending when the decision comes, so the filter checks.
+      f.changed("mail.smtpserver.smtp1.port");
+      active = true;
+      const now = await direct(f, 2600);
+      active = false;
+      const before = await direct(f, 2600);
+      await settle();
+      const after = await direct(f, 2600);
+      await settle();
+      const free = await direct(f, 4444);
+      return { count, fired, now, before, after, free };
+    };
+    const calls = (await run(0, 0)).count;
+    let cells = 0, wentDirect = 0, stayed = 0, sample = "";
+    for (let i = 1; i <= calls; i++) for (let j = i + 1; j <= 2 * calls + 2; j++) {
+      const result = await run(i, j);
+      if (result.fired < 2) continue;
+      cells++;
+      if (result.now || result.before || result.after) { wentDirect++; sample ||= `i=${i} j=${j} ${JSON.stringify(result)}`; }
+      if (!result.free) { stayed++; sample ||= `i=${i} j=${j} ${JSON.stringify(result)}`; }
+    }
+    report.push({ name, calls, cells, wentDirect, stayed, sample });
+  }
+  for (const item of report) assert.ok(item.cells > 0, `${item.name}: no cell had both events`);
+  assert.deepEqual(report.map(({ name, wentDirect, stayed, sample }) => ({ name, wentDirect, stayed, sample })),
+    report.map(({ name }) => ({ name, wentDirect: 0, stayed: 0, sample: "" })), JSON.stringify(report.map(({ name, calls, cells }) => ({ name, calls, cells }))));
 });
 test("after a dispatch that failed the filter checks before every decision until one succeeds", async () => {
   const f = fixture();

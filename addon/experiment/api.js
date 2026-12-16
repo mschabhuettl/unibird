@@ -376,16 +376,20 @@ function register() {
         if (pending || queued) {
           if (undispatched) queueCheck();
           // A change told of during the check may not be in what it read: checked once more. Still
-          // unsettled after that, or failed, university hosts stay blocked.
-          let unsettled = false;
+          // unsettled after that, or failed, university hosts stay blocked. Told of during the
+          // first check, it may be held only after the second read: a university endpoint that no
+          // rule covers then waits for a settled check.
+          let unsettled = false, told = false;
           try {
             check();
             if (pending) {
+              told = true;
               check();
               unsettled = pending;
             }
           } catch (_) { /* Marked as failed. */ }
-          if ((failed || unsettled) && university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
+          if ((failed || unsettled || (told && !policy.matches(mapping?.rules || [], uri.asciiHost, port))) &&
+            university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
         }
         if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {
           result = proxy(activePort);
