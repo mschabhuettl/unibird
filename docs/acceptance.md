@@ -2,7 +2,7 @@
 
 Deutsch: [acceptance.de.md](acceptance.de.md)
 
-This acceptance is done by a person with their own authorized university account. The automatic tests run only against local fakes and do not replace it. Note every item with its result; mark what was not checked explicitly as open. No passwords, codes, tokens or profiles in the report.
+This acceptance is done by a person with their own authorized university account. The automatic tests run only against local fakes and do not replace it. Note every item with its result; explicitly mark anything that was not checked as open. No passwords, codes, tokens or profiles in the report.
 
 ## Note the environment
 
@@ -44,7 +44,7 @@ This acceptance is done by a person with their own authorized university account
 
 ## Sending and session end
 
-- [ ] While disconnected, send a message with text and attachment from the university account: one notice, window and content stay. Send again after connecting: exactly one delivery.
+- [ ] While disconnected, send a message with text and attachment from the university account: a notice appears; the window and its content stay. Send again after connecting: exactly one delivery.
 - [ ] Sending from a private account: no notice, no delay.
 - [ ] Let the session expire (or end the tunnel): state "Session expired", exactly one notification, no automatic reconnection.
 - [ ] "Open webmail" opens `https://univpn.uni-graz.at/` in the default browser, in every state.
@@ -53,7 +53,7 @@ This acceptance is done by a person with their own authorized university account
 
 - [ ] Disable, enable, update and remove during a session: observe open and new connections. Expected: disabled or removed means direct (documented limit), enabled or updated means through the tunnel again.
 
-## Automatic sign-in (only if checked with it turned on)
+## Automatic sign-in (checked only when it is turned on)
 
 - [ ] Turning it on asks for access to your own 2FAuth server; the warning is visible.
 - [ ] Let Thunderbird itself save the IMAP password (do not create it by hand). Automatic sign-in must then find it. In the tests the entry is created by the test.

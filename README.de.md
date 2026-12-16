@@ -34,7 +34,7 @@ UniBird enthält ein Experiment und gibt deshalb eine Obergrenze an (`strict_max
 - Fedora: `sudo dnf install openconnect ocproxy`.
 - Fehlt `ocproxy`, verwendet der Helfer `tunsocks`, falls installiert. Dieser Weg ist nicht getestet: Es gibt weder einen Test mit `tunsocks` noch einen Nachbau davon.
 
-Beide Dateien liegen auf der Release-Seite: https://github.com/mschabhuettl/unibird/releases. Dort von der neuesten Version das Add-on `unibird-<Version>.xpi`, das Helferarchiv `unibird-helper-<Version>.tar.gz` und `SHA256SUMS` laden.
+Die Dateien liegen auf der Release-Seite: https://github.com/mschabhuettl/unibird/releases. Dort von der neuesten Version das Add-on `unibird-<Version>.xpi`, das Helferarchiv `unibird-helper-<Version>.tar.gz` und `SHA256SUMS` laden.
 
 1. Das Helferarchiv `unibird-helper-<Version>.tar.gz` entpacken und darin `python3 install.py` ausführen, ohne `sudo`. Das Skript nennt fehlende Programme mit den Paketnamen für Arch Linux und Fedora. Es bricht ab, wenn ein Verzeichnis auf dem Weg von deinem Home-Verzeichnis zu `~/.local/lib/unibird`, `~/.local/state/unibird` oder `~/.mozilla/native-messaging-hosts` ein Verweis ist, nicht dir gehört oder von anderen beschreibbar ist, und nennt das Verzeichnis. Das gilt auch für die drei Zielverzeichnisse selbst, wenn sie schon da sind: Was andere hineinlegen konnten, wird nicht übernommen. Schreibrecht nur für deine eigene Benutzergruppe (übliche umask 0002) ist erlaubt, solange niemand sonst in ihr ist und keine ACL anderen Schreibrecht geben kann. Der Helfer prüft sein Zustandsverzeichnis bei jedem Aufruf ebenso und meldet ein unsicheres Verzeichnis im Add-on; er läuft mit `python3 -I`, lädt also keine Module aus seinem eigenen Verzeichnis.
 2. In Thunderbird unter „Add-ons und Themes“ über das Zahnrad „Add-on aus Datei installieren“ die Datei `unibird-<Version>.xpi` wählen.
@@ -88,7 +88,7 @@ nice -n 19 npm run test:thunderbird  # Integrationstests, seriell, etwa 40 Minut
 
 Die Integrationstests laufen gegen lokale Fälschungen: Gateway, Anmeldeseiten, 2FAuth, IMAP- und SMTP-Server auf Loopback-Adressen sowie Stand-ins für `openconnect` und `ocproxy`. Sie kontaktieren keinen Dienst der Universität. Die Thunderbird-Pfade stehen in `tests/thunderbird.py`; `--binary` wählt eine andere Installation, `--only` einzelne Fälle, `--work` den Ort für die Arbeitskopien (Standard: das temporäre Verzeichnis des Systems, mehrere hundert MB).
 
-`python3 scripts/build.py` erzeugt `dist/unibird-0.1.0.xpi`, `dist/unibird-helper-0.1.0.tar.gz` und `dist/SHA256SUMS`, bei gleichen Quellen und gleicher Python- und zlib-Version byteidentisch (geprüft durch zwei Builds hintereinander auf derselben Maschine).
+`python3 scripts/build.py` erzeugt `dist/unibird-<Version>.xpi`, `dist/unibird-helper-<Version>.tar.gz` und `dist/SHA256SUMS`, bei gleichen Quellen und gleicher Python- und zlib-Version byteidentisch (geprüft durch zwei Builds hintereinander auf derselben Maschine).
 
 [Datenschutz](docs/privacy.de.md) · [Berechtigungen](docs/permissions.de.md) · [Sicherheitskontakt](docs/security.de.md) · [Abnahme am echten Gateway](docs/acceptance.de.md) · [Änderungen](CHANGELOG.md)
 

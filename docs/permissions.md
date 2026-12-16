@@ -2,7 +2,7 @@
 
 Deutsch: [permissions.de.md](permissions.de.md)
 
-Every permission is used; none is requested in advance.
+Every requested permission is used; none is requested just in case.
 
 | Permission | Purpose |
 |---|---|
