@@ -1489,3 +1489,29 @@ test("a \"No proxy for\" entry counts only for a mapping that is switched on, an
   f.prefs.set("network.proxy.no_proxies_on", "mail.test:587");
   assert.equal((await f.api.inspect()).bypass, "mail.test:587");
 });
+test("a close that failed when the \"No proxy for\" entry went is done at the next check before recovery counts", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  f.proxyListChanged();
+  let told = 0, closed = 0, refuse = true;
+  f.api.onBypassChanged.addListener(() => { told++; });
+  f.incoming.closeCachedConnections = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } closed++; };
+  f.prefs.set("network.proxy.no_proxies_on", "");
+  try { f.proxyListChanged(); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  assert.notEqual((await f.api.inspect()).bypass, null, "recovery counted though the connections were not closed");
+  // No other notification comes: the close is queued by itself.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(closed > 0, "the close was never done again");
+  assert.equal((await f.api.inspect()).bypass, null);
+  assert.ok(told >= 2, "the recovery was not told");
+});
+test("a change of the \"No proxy for\" list closes nothing while the mapping is switched off", async () => {
+  const f = fixture();
+  await f.api.choose("account1", false);
+  let closed = 0;
+  f.incoming.closeCachedConnections = () => { closed++; };
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  f.proxyListChanged();
+  assert.equal(closed, 0);
+});

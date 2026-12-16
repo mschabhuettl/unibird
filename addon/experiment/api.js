@@ -62,6 +62,8 @@ function save() {
 const NO_PROXY = "network.proxy.no_proxies_on";
 function bypassEntry() {
   if (!mapping?.enabled) return null;
+  // Connections that could not be closed after a change of the list: no recovery until they are.
+  if (closePending) return NO_PROXY;
   let list;
   try { list = Services.prefs.getStringPref(NO_PROXY, ""); } catch (_) { return NO_PROXY; }
   for (const rule of mapping.rules) {
@@ -70,14 +72,28 @@ function bypassEntry() {
   }
   return null;
 }
-// Closed at every change of the list: when an entry comes, and when it goes, so a connection
-// opened direct meanwhile does not stay. The background is told at once.
+// Closed at every change of the list while the mapping is on: when an entry comes, and when it
+// goes, so a connection opened direct meanwhile does not stay. By host name, whatever the port:
+// another account on the same server loses its connections too, the safe side. A close that
+// fails is done again at the next check. The background is told at once.
 const bypassListeners = new Set();
+let closePending = false;
+function tellBypass() {
+  for (const fire of bypassListeners) fire.async();
+}
 const proxyListObserver = { observe() {
   try {
-    closeIncoming();
+    if (mapping?.enabled) {
+      closePending = true;
+      closeIncoming();
+      closePending = false;
+    }
   } finally {
-    for (const fire of bypassListeners) fire.async();
+    if (closePending) {
+      pending = true;
+      if (!queued || undispatched) queueCheck();
+    }
+    tellBypass();
   }
 } };
 
@@ -308,6 +324,11 @@ function check() {
   pending = false;
   failed = false;
   try {
+    if (closePending) {
+      closeIncoming();
+      closePending = false;
+      tellBypass();
+    }
     protectCandidates();
     validateMapping();
   } catch (error) {
@@ -516,6 +537,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     failed = false;
     undispatched = false;
     unsaved = false;
+    closePending = false;
     deadSocket?.close();
     deadSocket = null;
     // On an update the guard stays on, so Thunderbird does not fetch mail directly in the
