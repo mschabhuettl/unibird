@@ -383,10 +383,13 @@ async function signIn(version, existing) {
 }
 
 browser.compose.onBeforeSend.addListener(async (tab, details) => {
-  if (!selected || !enabled) return {};
-  const chosen = await account();
+  // Switched off by the user: sent as Thunderbird does.
+  if (selected && !enabled) return {};
+  // Before an account is confirmed the filter blocks every candidate; a "No proxy for" entry
+  // overrides it, so their university mail is held while the warning stands.
+  const holding = selected ? [await account()] : bypass ? await browser.unibird.candidates() : [];
   // Only identities sending through an outgoing server on the university list use the tunnel.
-  if (!chosen?.identities.some(identity => identity.id === details.identityId && identity.tunnelled)) return {};
+  if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return {};
   try {
     await refresh();
     if (state.key === "connected" && !bypass) return {};

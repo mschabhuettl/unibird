@@ -24,7 +24,7 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
       getPlatformInfo: async () => ({ os: "linux" }), sendMessage: async message => { counters.broadcast = [...(counters.broadcast || []), message]; }, onMessage: event("message"), onInstalled: event("installed"), onConnect: event("connect") },
     webRequest: { onBeforeSendHeaders: event("headers") },
     accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
-    unibird: { onBypassChanged: event("bypass"), inspect: async () => (hooks.inspected?.(), { mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
+    unibird: { onBypassChanged: event("bypass"), inspect: async () => (hooks.inspected?.(), { mapping: "mapping" in hooks ? hooks.mapping : { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
       candidates: async () => accountList.filter(item => item.identities.some(identity => identity.email.endsWith("@edu.uni-graz.at"))),
       setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; } },
     windows: { create: async () => { counters.dialogs++; }, remove: async () => {} },
@@ -747,4 +747,21 @@ test("a \"No proxy for\" entry read when connecting stands before connected is s
   await tick();
   assert.ok(badges.length && !badges.includes("✓"), `shown connected: ${badges}`);
   assert.equal(f.counters.badge, "!");
+});
+test("before an account is confirmed, a \"No proxy for\" entry holds the protected candidates' university mail; switched off stays off", async () => {
+  // Candidates only: no account confirmed.
+  const f = fixture({ stored: {}, hooks: { mapping: { accountId: null, enabled: true } } });
+  await tick();
+  f.hooks.bypass = "mail.test";
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true, "a candidate's university mail was sent with the exception standing");
+  assert.equal((await f.listeners.send({}, { identityId: "alias" })).cancel, undefined, "an identity off the tunnel was held");
+  f.hooks.bypass = null;
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, undefined);
+  const off = fixture({ stored: { selected: "account1", enabled: false } });
+  await tick();
+  off.hooks.bypass = "mail.test";
+  await off.listeners.message({ action: "refresh" });
+  assert.equal((await off.listeners.send({}, { identityId: "uni" })).cancel, undefined, "an account switched off was held");
 });
