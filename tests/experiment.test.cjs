@@ -1104,3 +1104,12 @@ test("a confirmed account found gone outside a check leaves nothing pending", as
   assert.equal(await outsideRules(f), true);
   assert.equal(f.reads.count, before, "a missing account counted as a failed check");
 });
+test("a failing check blocks only university hosts", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  f.changed("mail.identity.id1.useremail");
+  f.reads.hook = failing;
+  const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "example.org", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  f.reads.hook = null;
+  assert.equal(result, null, "another host was blocked while a check failed");
+  await new Promise(resolve => setImmediate(resolve));
+});
