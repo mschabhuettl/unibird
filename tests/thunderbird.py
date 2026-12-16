@@ -986,12 +986,14 @@ def work_directory(parent):
 
 
 def finish_work(work, passed, keep=3):
-    """A passed run leaves nothing; after a failed one the latest `keep` runs stay for inspection."""
+    """A passed run leaves nothing; after a failed one the latest `keep` failed runs stay for inspection.
+    Only runs marked as failed are removed, never one still going."""
     if passed:
         shutil.rmtree(work)
         return
-    others = sorted((path for path in work.parent.iterdir() if path.is_dir() and path.name.startswith("run-") and path != work),
-                    key=lambda path: path.stat().st_mtime)
+    (work / "FAILED").touch()
+    others = sorted((path for path in work.parent.iterdir() if (path / "FAILED").is_file() and path != work),
+                    key=lambda path: (path / "FAILED").stat().st_mtime)
     for old in others[:max(0, len(others) - (keep - 1))]:
         shutil.rmtree(old)
 

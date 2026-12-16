@@ -32,6 +32,14 @@ class WorkDirectoryTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in (parent / "unibird-tests").iterdir()), sorted(path.name for path in failed[-3:]))
             self.assertTrue((parent / "other").is_dir())
 
+    def test_a_failed_run_never_removes_a_run_still_going(self):
+        with tempfile.TemporaryDirectory() as parent:
+            running = suite.work_directory(parent)
+            os.utime(running, (1, 1))
+            for _ in range(4):
+                suite.finish_work(suite.work_directory(parent), passed=False)
+            self.assertTrue(running.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()
