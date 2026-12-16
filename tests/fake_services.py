@@ -66,6 +66,33 @@ async def imap(reader, writer):
         writer.close()
 
 
+async def imap_password(reader, writer):
+    # An IMAP server that asks for a password: no PREAUTH. Records that a login arrived, never its arguments.
+    peer, host = writer.get_extra_info("peername")[0], writer.get_extra_info("sockname")[0]
+    event("imap_password", peer=peer, host=host)
+    writer.write(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready\r\n")
+    await writer.drain()
+    asyncio.get_running_loop().call_later(30, writer.transport.abort)
+    try:
+        while line := await reader.readline():
+            parts = line.decode().strip().split(" ", 2)
+            if len(parts) < 2:
+                continue
+            tag, command = parts[0], parts[1].upper()
+            if command in ("LOGIN", "AUTHENTICATE"):
+                event("imap_login", peer=peer, host=host, command=command)
+                writer.write(f"{tag} NO refused\r\n".encode())
+            elif command == "CAPABILITY":
+                writer.write(f"* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\n{tag} OK done\r\n".encode())
+            else:
+                writer.write(f"{tag} OK done\r\n".encode())
+            await writer.drain()
+    except (OSError, ValueError):
+        pass
+    finally:
+        writer.close()
+
+
 async def spare(_reader, writer):
     # A port of the university host that no rule covers: every arrival is recorded.
     event("spare", peer=writer.get_extra_info("peername")[0], host=writer.get_extra_info("sockname")[0])
@@ -363,6 +390,7 @@ async def main():
             servers.append(await asyncio.start_server(imap, host, config["imap"], ssl=tls_context()))
             servers.append(await asyncio.start_server(smtp, host, config["smtp"]))
             servers.append(await asyncio.start_server(spare, host, config["spare"]))
+            servers.append(await asyncio.start_server(imap_password, host, config["imap_password"], ssl=tls_context()))
         for role in ("https", "login", "twofa"):
             handler = lambda reader, writer, role=role: https(reader, writer, "gateway" if role == "https" else role)
             servers.append(await asyncio.start_server(handler, "127.0.0.2", config[role], ssl=tls_context()))

@@ -922,7 +922,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="unibird-tests-", dir=args.work))
     print(f"Artifacts: {work}", flush=True)
     ca, cert, key = certificates(work)
-    config = {name: available_port() for name in ("imap", "smtp", "https", "login", "twofa", "proxy", "spare")}
+    config = {name: available_port() for name in ("imap", "smtp", "https", "login", "twofa", "proxy", "spare", "imap_password")}
     fixture_secrets = {name: secrets.token_urlsafe(24) for name in ("sso", "session", "password", "twofa")}
     fixture_secrets["totp"] = base64.b32encode(secrets.token_bytes(20)).decode()
     config.update(ca=str(ca), cert=str(cert), key=str(key), events=str(work / "events.jsonl"),
