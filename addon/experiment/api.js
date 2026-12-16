@@ -84,7 +84,7 @@ const proxyListObserver = { observe() {
 function closeIncoming() {
   if (!mapping) return;
   for (const server of MailServices.accounts.allServers) {
-    if (mapping.rules.some(rule => rule.host === (server.hostName ?? server.hostname).toLowerCase())) {
+    if (mapping.rules.some(rule => rule.host === (server.hostName ?? server.hostname ?? "").toLowerCase())) {
       server.closeCachedConnections();
     }
   }
@@ -215,6 +215,8 @@ function validateMapping() {
     if (filled) save();
     const added = current.rules.filter(rule => !mapping.rules.some(other => sameRule(rule, other)));
     if (added.length) {
+      // Marked first: until closing and saving went through, the next check does both again.
+      unsaved = true;
       mapping.rules = [...mapping.rules, ...added];
       mapping.reconfirm = true;
       activePort = 0;
@@ -242,7 +244,15 @@ function validateMapping() {
 function protectCandidates(starting = false) {
   // A confirmed account that no longer exists protects nothing, and its "off" counts no more:
   // the candidates are blocked again.
-  if (mapping?.accountId && MailServices.accounts.getAccount(mapping.accountId)) return;
+  // Its mapping changes in validateMapping; closing and saving that did not go through are
+  // done again here.
+  if (mapping?.accountId && MailServices.accounts.getAccount(mapping.accountId)) {
+    if (unsaved) {
+      closeIncoming();
+      save();
+    }
+    return;
+  }
   const rules = [...(mapping?.rules || [])];
   const found = [];
   for (const account of MailServices.accounts.accounts) {
@@ -469,7 +479,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     // server still matches them.
     for (const [key, value] of Object.entries(mapping?.servers || {})) {
       const server = holder(key) && MailServices.accounts.getAccount(holder(key)).incomingServer;
-      if (server && value === `${server.type}://${server.username}@${(server.hostName ?? server.hostname).toLowerCase()}`) {
+      if (server && value === `${server.type}://${server.username}@${(server.hostName ?? server.hostname ?? "").toLowerCase()}`) {
         mapping.servers[key] = holder(key);
         recorded = true;
       }
@@ -541,7 +551,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
             if (error && !confirmed) continue;
             // reconfirm: the confirmed account gained an endpoint and is blocked until confirmed again;
             // offered only where confirming works and applies (no error, switched on).
-            list.push({ id: account.key, name: incoming.prettyName, host: (incoming.hostName ?? incoming.hostname).toLowerCase(), outside, error,
+            list.push({ id: account.key, name: incoming.prettyName, host: (incoming.hostName ?? incoming.hostname ?? "").toLowerCase(), outside, error,
               reconfirm: confirmed && mapping.reconfirm && !error && mapping.enabled,
               // direct: a university identity sending through an outgoing server off the list.
               // tunnelled: sends through an outgoing server on the list, so through the tunnel.

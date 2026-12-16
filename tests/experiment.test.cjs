@@ -1399,3 +1399,35 @@ test("a change of the \"No proxy for\" list is told to the background at once", 
   f.proxyListChanged();
   assert.equal(told, 2);
 });
+test("a server without a host name fails neither the start nor the closing nor the account list", async () => {
+  let f;
+  try {
+    f = fixture({ before: ({ accounts }) => { accounts[1].incomingServer.hostName = null; } });
+  } catch (error) { assert.fail(`the start failed: ${error.message}`); }
+  await f.api.choose("account1", true);
+  const stored = [...f.prefs];
+  const mapping = JSON.parse(f.prefs.get("extensions.unibird.mapping"));
+  // A server recorded in the earlier format, whose host is gone now.
+  mapping.servers = { server1: "imap://fixture@mail.test" };
+  const initial = stored.map(([name, value]) => [name, name === "extensions.unibird.mapping" ? JSON.stringify(mapping) : value]);
+  try {
+    f = fixture({ initial, before: ({ incoming }) => { incoming.hostName = null; } });
+  } catch (error) { assert.fail(`the start with a recorded server failed: ${error.message}`); }
+  const listed = await f.api.candidates();
+  assert.equal(JSON.stringify(listed.map(item => [item.id, item.host])), JSON.stringify([["account1", ""]]));
+});
+test("the confirmed account's new endpoint is closed and stored at the next check after either failed", async () => {
+  for (const failing of ["close", "write"]) {
+    const f = fixture();
+    await f.api.choose("account1", true);
+    let refuse = true, closed = 0, writes = 0;
+    f.incoming.closeCachedConnections = () => { if (failing === "close" && refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } closed++; };
+    f.services.prefs.savePrefFile = () => { if (failing === "write" && refuse) { refuse = false; throw new Error("NS_ERROR_FILE_ACCESS_DENIED"); } writes++; };
+    f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+    try { f.changed("mail.account.account1.identities"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(refuse, false, `${failing}: never refused`);
+    assert.ok(closed > 0 && writes > 0, `${failing}: closed ${closed}, written ${writes}`);
+    assert.equal(JSON.parse(f.prefs.get("extensions.unibird.mapping")).reconfirm, true);
+  }
+});
