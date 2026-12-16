@@ -1134,7 +1134,7 @@ class UninstallTests(unittest.TestCase):
 
     def test_uninstall_does_not_act_on_a_state_path_that_is_a_file(self):
         with tempfile.TemporaryDirectory() as home:
-            env = dict(os.environ, HOME=home)
+            env = dict(os.environ, HOME=home, LC_ALL="C.UTF-8")
             subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True)
             state = Path(home) / ".local/state/unibird"
             shutil.rmtree(state)

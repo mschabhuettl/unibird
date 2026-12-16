@@ -1147,3 +1147,19 @@ test("a failing check blocks only university hosts", async () => {
   assert.equal(result, null, "another host was blocked while a check failed");
   await new Promise(resolve => setImmediate(resolve));
 });
+test("the candidates list an identity without an address with an empty one", async () => {
+  const f = fixture();
+  f.account.identities.unshift({ key: "id0", email: null, smtp: null });
+  const [candidate] = await f.api.candidates();
+  assert.equal(candidate.identities[0].email, "");
+});
+test("a candidates' mapping whose save failed is stored at the next check", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  const saving = f.prefs.set.bind(f.prefs);
+  let refuse = true;
+  f.prefs.set = (name, value) => { if (name === "extensions.unibird.mapping" && refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } return saving(name, value); };
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  try { f.changed("mail.identity.id1.useremail"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(JSON.parse(f.prefs.get("extensions.unibird.mapping") || "null")?.rules?.length, "the refused mapping was never stored");
+});

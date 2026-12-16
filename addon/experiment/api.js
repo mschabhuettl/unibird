@@ -250,8 +250,9 @@ function protectCandidates() {
   }
   // A stored mapping is replaced even without rules, so its dropped guard entries are gone.
   const next = { accountId: null, enabled: true, guard, servers, reconfirm: false, rules: unique(rules) };
-  // Only a changed mapping is stored, and its connections closed first: a save that fails leaves none open.
-  if ((rules.length || mapping) && JSON.stringify(next) !== JSON.stringify(mapping)) {
+  // Only a mapping that differs from the stored one is stored, and its connections closed first: a save
+  // that fails leaves none open, and the next check tries again.
+  if ((rules.length || mapping) && JSON.stringify(next) !== Services.prefs.getStringPref(PREF, "")) {
     mapping = next;
     closeIncoming();
     save();
@@ -490,7 +491,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
               reconfirm: confirmed && mapping.reconfirm && !error && mapping.enabled,
               // direct: a university identity sending through an outgoing server off the list.
               // tunnelled: sends through an outgoing server on the list, so through the tunnel.
-              identities: [...account.identities].map(identity => ({ id: identity.key, email: identity.email, direct: direct.includes(identity.key),
+              identities: [...account.identities].map(identity => ({ id: identity.key, email: identity.email || "", direct: direct.includes(identity.key),
                 tunnelled: tunnelled.includes(identity.key) })) });
           } catch (_) { /* Not a university account. */ }
         }
