@@ -511,9 +511,14 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       }
     }
     if (recorded) save();
-    protectCandidates(true);
     // Thunderbird may have opened connections while the add-on was off; they would go on direct.
-    if (mapping?.enabled) closeIncoming();
+    // A close that fails is owed: the start goes on, and the next check or inspection closes.
+    try {
+      protectCandidates(true);
+      if (mapping?.enabled) closeIncoming();
+    } catch (_) {
+      pending = failed = closePending = true;
+    }
     Services.prefs.addObserver(NO_PROXY, proxyListObserver);
     Services.prefs.addObserver("mail.", preferenceObserver);
     MailServices.accounts.addIncomingServerListener(serverListener);

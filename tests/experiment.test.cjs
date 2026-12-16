@@ -1560,6 +1560,38 @@ test("connections Thunderbird opened while the add-on was off are closed at star
     before: ({ incoming }) => { incoming.closeCachedConnections = () => { closed++; }; } });
   assert.ok(closed > 0, "a direct connection from before the start stayed open");
 });
+test("a close at start that fails leaves the start complete and the close owed, for a confirmed account and for candidates", async () => {
+  const rules = [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }];
+  for (const confirmed of [true, false]) {
+    const initial = confirmed ? [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, rules, guard: {}, servers: {}, reconfirm: false })]] : [];
+    let closed = 0, refusals = 1, f;
+    try {
+      f = fixture({ initial, before: ({ incoming }) => { incoming.closeCachedConnections = () => { if (refusals > 0) { refusals--; throw new Error("NS_ERROR_FAILURE"); } closed++; }; } });
+    } catch (_) { assert.fail("the start failed on a refused close"); }
+    assert.equal(refusals, 0, "the close at start was not tried");
+    assert.deepEqual(f.watching(), { observer: true, servers: true, proxyList: true }, "observers missing after the refused close");
+    // The close is owed: the warning stands until it went through, which the next inspection tries.
+    const { bypass } = await f.api.inspect();
+    assert.ok(closed > 0, "the refused close was never tried again");
+    assert.equal(bypass, null);
+    if (confirmed) {
+      // A new endpoint of the confirmed account is blocked as soon as Thunderbird tells of it.
+      f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+      f.changed("mail.account.account1.identities");
+      assert.equal(await direct(f, 2600), false, "the confirmed account's new endpoint went direct");
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    // A change of the "No proxy for" list still closes and is told.
+    let told = 0;
+    f.api.onBypassChanged.addListener(() => { told++; });
+    const before = closed;
+    f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+    f.proxyListChanged();
+    assert.ok(closed > before, "a change of the list closed nothing");
+    assert.ok(told > 0, "a change of the list was not told");
+    assert.doesNotThrow(() => f.extension.onShutdown(false), "switching off failed");
+  }
+});
 test("a change of the \"No proxy for\" list closes nothing while the mapping is switched off", async () => {
   const f = fixture();
   await f.api.choose("account1", false);
