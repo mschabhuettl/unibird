@@ -9,6 +9,20 @@ async function send(identityId) {
 }
 (async () => {
   await pause(FIXTURE.delay ? FIXTURE.delay + 1000 : 1500);
+  if (FIXTURE.prompt) {
+    // Once the main window stands: every dialog watched, then connected and the add-on's own fetch.
+    let window;
+    for (let tries = 0; tries < 40 && !(window = await browser.unibird.testMailWindow()).msgWindow && window.msgWindowInterface; tries++) await pause(500);
+    log({ mailWindow: window });
+    await browser.unibird.testWatchPrompt();
+    await browser.unibird.choose("account1", true);
+    log({ probe: await browser.unibird.setPort(FIXTURE.proxy) });
+    log({ checkMail: Date.now() / 1000 });
+    await browser.unibird.checkMail();
+    await pause(15000);
+    log({ promptDone: true });
+    return;
+  }
   // A restart run chooses only at its first start.
   const restarted = FIXTURE.restart && (await browser.unibird.testPrefs(["unibird.fixture.restarted"]))["unibird.fixture.restarted"];
   if (FIXTURE.choose && !restarted) await browser.unibird.choose("account1", !FIXTURE.off);

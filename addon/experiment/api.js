@@ -555,7 +555,10 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       },
       async checkMail() {
         if (activePort && mapping?.enabled && validateMapping()) {
-          MailServices.accounts.getAccount(mapping.accountId).incomingServer.performBiff(null);
+          // Interactive, so Thunderbird asks for a missing password: up to 140 ESR by the main window's
+          // msgWindow (none without a window), from 162 on (no nsIMsgWindow) by a flag.
+          MailServices.accounts.getAccount(mapping.accountId).incomingServer.performBiff(
+            Ci.nsIMsgWindow ? Services.wm.getMostRecentWindow("mail:3pane")?.msgWindow ?? null : true);
         }
       },
     } };

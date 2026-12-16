@@ -22,19 +22,22 @@ function fixture({ initial = [], late = false, before = null } = {}) {
     registerChannelFilter: (filter, priority) => { registered = filter; position = priority; }, unregisterChannelFilter: () => { registered = null; } };
   let observer;
   const notified = [];
+  // The main mail window, as Services.wm finds it.
+  const windows = { mail: null };
   // The password store with one entry per secret of the automatic sign-in.
   const logins = [{ origin: "chrome://unibird", httpRealm: "UniBird totp" }, { origin: "chrome://unibird", httpRealm: "UniBird twofa" },
     { origin: "imap://mail.test", httpRealm: "imap://mail.test" }];
   const services = { logins: {
     searchLoginsAsync: async query => logins.filter(login => login.origin === query.origin && login.httpRealm === query.httpRealm),
     removeLoginAsync: async login => { logins.splice(logins.indexOf(login), 1); },
-  }, obs: { notifyObservers: (_subject, topic) => notified.push(topic) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
+  }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => notified.push(topic) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
     addObserver: (_prefix, value) => { observer = value; }, removeObserver: () => { observer = null; },
     getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
     setStringPref: (key, value) => prefs.set(key, value), savePrefFile() {},
     prefHasUserValue: key => prefs.has(key), getBoolPref: key => prefs.get(key),
     setBoolPref: (key, value) => prefs.set(key, value), clearUserPref: key => prefs.delete(key),
   }, scriptloader: { loadSubScript: (path, scope) => vm.runInNewContext(fs.readFileSync(`addon/${path}`, "utf8"), scope) } };
+  const ci = { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 }, nsIMsgWindow: {} };
   const context = vm.createContext({ Services: services,
     ChromeUtils: { importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener = value; }, removeAddonListener: () => { addonListener = null; } } } :
       path.includes("ExtensionCommon") ? { ExtensionCommon: { ExtensionAPI: class {} } } : path.includes("MailServices") ?
@@ -49,7 +52,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
       }) } : name.includes("scriptableinputstream") ? { createInstance: () => ({ init(stream) { this.stream = stream; },
         read(count) { const part = this.stream.data.slice(0, count); this.stream.data = this.stream.data.slice(count); return part; } }) } :
       { createInstance: () => ({ init() {}, port: 43210, asyncListen(value) { listener = value; }, close() { closed = true; listener = null; } }) } }),
-    Ci: { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 } }, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 },
+    Ci: ci, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 },
   });
   // The fixture's university mail server stands in for the real one.
   const university = fs.readFileSync("addon/university.js", "utf8").replace('"email.uni-graz.at"', '"mail.test"');
@@ -64,7 +67,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   // A connection to the dead port: the listener must take it and close it at once.
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
-    watching: () => ({ observer: observer !== null, servers: serverListener !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts };
+    watching: () => ({ observer: observer !== null, servers: serverListener !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts, windows, ci };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -83,6 +86,28 @@ test("fail closed before login, remote DNS, no failover; unrelated channels pres
   f.extension.onShutdown(false);
   assert.equal(f.filter(), null);
   assert.equal(f.closed(), true);
+});
+test("the fetch after connecting is interactive, so Thunderbird asks for a missing password", async () => {
+  const f = fixture();
+  const biffs = [];
+  f.incoming.performBiff = value => biffs.push(value);
+  await f.api.choose("account1", true);
+  const connected = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await connected, true);
+  const msgWindow = {};
+  f.windows.mail = { msgWindow };
+  await f.api.checkMail();
+  // Without a main window nothing fails: the fetch is not interactive.
+  f.windows.mail = null;
+  await f.api.checkMail();
+  // Thunderbird 162 has no nsIMsgWindow; a flag makes the fetch interactive.
+  delete f.ci.nsIMsgWindow;
+  await f.api.checkMail();
+  assert.equal(biffs.length, 3);
+  assert.equal(biffs[0], msgWindow);
+  assert.equal(biffs[1], null);
+  assert.equal(biffs[2], true);
 });
 test("startup guard is persisted and restored on disabling", async () => {
   const f = fixture();

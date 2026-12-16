@@ -91,3 +91,26 @@ async testAddIdentity(accountKey, host, port, socketType, email, connect) {
   }
   return identity.key;
 },
+// Whether the main mail window and its msgWindow exist (also under --headless); Thunderbird 162
+// has no nsIMsgWindow at all.
+async testMailWindow() {
+  const window = Services.wm.getMostRecentWindow("mail:3pane");
+  return { window: Boolean(window), msgWindow: Boolean(window?.msgWindow), msgWindowInterface: Boolean(Ci.nsIMsgWindow) };
+},
+// Logs every window and every common dialog that opens; a dialog is cancelled at once, so
+// nothing waits for an answer.
+async testWatchPrompt() {
+  const log = value => dump("UNIBIRD_TEST " + JSON.stringify({ ...value, at: Date.now() / 1000 }) + "\n");
+  Services.obs.addObserver({ observe(subject, topic) {
+    const args = subject.Dialog?.args || subject.args || {};
+    log({ prompt: topic, uri: subject.document?.documentURI, type: args.promptType, title: args.title, text: args.text });
+    setTimeout(() => {
+      try { subject.document.querySelector("dialog").cancelDialog(); } catch (error) { log({ cancelError: String(error) }); }
+    }, 0);
+  } }, "common-dialog-loaded");
+  Services.obs.addObserver({ observe(_subject, topic) { log({ prompt: topic }); } }, "tabmodal-dialog-loaded");
+  Services.ww.registerNotification({ observe(subject, topic) {
+    if (topic !== "domwindowopened") return;
+    subject.addEventListener("load", () => log({ window: subject.document.documentURI }), { once: true });
+  } });
+},

@@ -150,6 +150,8 @@ class Suite:
                           {"name": "host", "type": "string"}, {"name": "imapPort", "type": "integer"},
                           {"name": "smtpPort", "type": "integer"}, {"name": "email", "type": "string"}]},
                       {"name": "testKeyReuse", "type": "function", "async": True, "parameters": [{"name": "remove", "type": "boolean"}]},
+                      {"name": "testMailWindow", "type": "function", "async": True, "parameters": []},
+                      {"name": "testWatchPrompt", "type": "function", "async": True, "parameters": []},
                       {"name": "testAddIdentity", "type": "function", "async": True, "parameters": [
                           {"name": "accountKey", "type": "string"}, {"name": "host", "type": "string"}, {"name": "port", "type": "integer"},
                           {"name": "socketType", "type": "integer"}, {"name": "email", "type": "string"},
@@ -420,6 +422,39 @@ class Suite:
         print(f"PASS {label}: university account created through the account setup back end while the add-on ran; "
               "its IMAP port opened in the same call and, without a restart, its IMAP and SMTP are blocked (dead port), "
               "nothing arrived; other account direct", flush=True)
+
+    # ----- password prompt on the fetch after connecting --------------------------------
+    def prompt(self, binary, version):
+        label = f"{version}-prompt"
+        folder, profile = self.profile(label)
+        # The university account on a server that asks for a password, none stored; Thunderbird
+        # itself does not fetch at start-up, so only the add-on's fetch can ask.
+        prefs = account_prefs(self.config, UNI)
+        prefs.update({"mail.server.server1.port": self.config["imap_password"],
+                      "mail.server.server1.login_at_startup": False, "mail.server.server1.check_new_mail": False})
+        (profile / "prefs.js").write_text(pref_lines(prefs))
+        fixture = {"prompt": True, "proxy": self.config["proxy"]}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", fixture)
+        env = self.home(folder, helper=False)
+        since = self.mark()
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 60, done=['"promptDone":true'])
+        events = self.events(since)
+        self.common(output, events, label)
+        records = self.records(output)
+        window = next((r["mailWindow"] for r in records if "mailWindow" in r), None)
+        assert window and (window["msgWindow"] or not window["msgWindowInterface"]), f"{label}: no main mail window with a msgWindow: {window}"
+        checked = next(r["checkMail"] for r in records if "checkMail" in r)
+        arrived = [e for e in events if e["kind"] == "imap_password" and e["host"] == UNI]
+        assert arrived and all(e["peer"] == "127.0.0.9" for e in arrived), f"{label}: not through the tunnel: {arrived}"
+        fetched = [e for e in arrived if e["time"] > checked]
+        assert fetched, f"{label}: the fetch after checkMail did not reach the server: {arrived}"
+        assert {"probe": True} in records, f"{label}: probe failed"
+        prompts = [r for r in records if r.get("prompt") == "common-dialog-loaded"]
+        assert not [e for e in events if e["kind"] == "imap_login"], f"{label}: a login arrived although the prompt was cancelled"
+        assert prompts and prompts[0]["type"] == "promptPassword" and prompts[0]["at"] > checked, \
+            f"{label}: NO PASSWORD PROMPT after checkMail; window {window}; {len(fetched)} connections after it; dialogs {prompts}"
+        print(f"PASS {label}: no stored password; after checkMail through the tunnel Thunderbird asked for the password "
+              f"{prompts[0]['at'] - checked:.1f} s later ({prompts[0]['type']}: {prompts[0]['text']!r}); cancelled, no login sent", flush=True)
 
     # ----- outgoing server added to the confirmed account while connected ---------------
     def addserver(self, binary, version):
@@ -903,7 +938,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes"]
+         "lifecycle", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt"]
 
 
 class NotExercised(AssertionError):
@@ -999,6 +1034,8 @@ def main():
                     suite.freshhome(binary, version)
                 elif mode == "addserver":
                     suite.addserver(binary, version)
+                elif mode == "prompt":
+                    suite.prompt(binary, version)
                 if mode == "drop":
                     services.terminate()
                     services.wait()
