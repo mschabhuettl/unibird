@@ -24,7 +24,7 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
       getPlatformInfo: async () => ({ os: "linux" }), onMessage: event("message"), onInstalled: event("installed"), onConnect: event("connect") },
     webRequest: { onBeforeSendHeaders: event("headers") },
     accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
-    unibird: { inspect: async () => ({ mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true }), hasSecret: async () => true,
+    unibird: { inspect: async () => ({ mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
       candidates: async () => accountList.filter(item => item.identities.some(identity => identity.email.endsWith("@edu.uni-graz.at"))),
       setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; } },
     windows: { create: async () => { counters.dialogs++; }, remove: async () => {} },
@@ -661,4 +661,23 @@ test("only the fetch right after connecting may ask for a password", async () =>
   assert.deepEqual(f.counters.fetches, [true]);
   await f.listeners.alarm({ name: "mail" });
   assert.deepEqual(f.counters.fetches, [true, false]);
+});
+test("a \"No proxy for\" entry shows as its own state, also disconnected; connecting never ends connected; mail is held", async () => {
+  const f = fixture();
+  await tick();
+  f.hooks.bypass = ".uni-graz.at";
+  let view = await f.listeners.message({ action: "refresh" });
+  assert.equal(view.key, "bypassed");
+  assert.equal(view.entry, ".uni-graz.at");
+  f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && f.counters.signIns === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  view = await f.listeners.message({ action: "refresh" });
+  assert.equal(view.key, "bypassed", "connected although the entry stands");
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true, "university mail was sent");
+  // The entry removed: the next check is connected, without a restart.
+  f.hooks.bypass = null;
+  view = await f.listeners.message({ action: "refresh" });
+  assert.equal(view.key, "connected");
 });

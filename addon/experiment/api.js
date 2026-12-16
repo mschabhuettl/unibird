@@ -57,6 +57,21 @@ function save() {
   unsaved = false;
 }
 
+// Thunderbird's "No proxy for" list overrides every filter: an entry that covers an endpoint of the
+// mapping sends it direct. Named, never changed; a list that cannot be read counts as covering.
+const NO_PROXY = "network.proxy.no_proxies_on";
+function bypassEntry() {
+  if (!mapping?.enabled) return null;
+  let list;
+  try { list = Services.prefs.getStringPref(NO_PROXY, ""); } catch (_) { return NO_PROXY; }
+  for (const rule of mapping.rules) {
+    const entry = policy.bypassedBy(list, rule.host, rule.port);
+    if (entry) return entry;
+  }
+  return null;
+}
+const proxyListObserver = { observe() { if (bypassEntry()) closeIncoming(); } };
+
 function closeIncoming() {
   if (!mapping) return;
   for (const server of MailServices.accounts.allServers) {
@@ -445,6 +460,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     }
     if (recorded) save();
     protectCandidates(true);
+    if (bypassEntry()) closeIncoming();
+    Services.prefs.addObserver(NO_PROXY, proxyListObserver);
     Services.prefs.addObserver("mail.", preferenceObserver);
     MailServices.accounts.addIncomingServerListener(serverListener);
     const id = this.extension.id;
@@ -461,6 +478,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
   }
   onShutdown(isAppShutdown) {
     Services.prefs.removeObserver("mail.", preferenceObserver);
+    Services.prefs.removeObserver(NO_PROXY, proxyListObserver);
     MailServices.accounts.removeIncomingServerListener(serverListener);
     activePort = 0;
     portRevision++;
@@ -514,7 +532,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
         return list;
       },
       async inspect() {
-        return { mapping, valid: validateMapping() };
+        return { mapping, valid: validateMapping(), bypass: bypassEntry() };
       },
       async choose(accountId, enabled) {
         const { incoming, rules, error } = accountRules(accountId, accountId === mapping?.accountId);
@@ -571,7 +589,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
         await removeSecretLogins(name);
       },
       async checkMail(interactive) {
-        if (activePort && mapping?.enabled && validateMapping()) {
+        // Not while the "No proxy for" list sends the fetch direct.
+        if (activePort && mapping?.enabled && validateMapping() && !bypassEntry()) {
           // Interactive with a mail window, so a missing password is asked for: its msgWindow up to 140 ESR, a flag in 162.
           // Only the fetch right after connecting is: a cancelled prompt does not come back with every periodic fetch.
           const window = interactive ? Services.wm.getMostRecentWindow("mail:3pane") : null;

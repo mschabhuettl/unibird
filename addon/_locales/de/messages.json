@@ -256,5 +256,16 @@
   },
   "releases": {
     "message": "Release-Seite öffnen"
+  },
+  "bypassed": {
+    "message": "Proxy-Ausnahme: Mail geht direkt"
+  },
+  "bypassed_help": {
+    "message": "Thunderbirds Liste „Kein Proxy für“ enthält „$ENTRY$“, und das trifft den Uni-Mailserver: Thunderbird verbindet sich direkt, ohne VPN, gleich was UniBird tut. Entferne den Eintrag unter Einstellungen, Allgemein, Netzwerk & Speicherplatz, Einstellungen…, „Kein Proxy für“. UniBird ändert diese Liste nicht selbst.",
+    "placeholders": {
+      "entry": {
+        "content": "$1"
+      }
+    }
   }
 }

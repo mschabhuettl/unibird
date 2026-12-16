@@ -239,8 +239,15 @@ async function refreshOnce() {
   return state;
 }
 
+// An entry of Thunderbird's "No proxy for" list that covers a university endpoint sends its mail
+// direct whatever the tunnel does: shown instead of connected or disconnected until it is gone.
+async function bypassed() {
+  const { bypass } = await browser.unibird.inspect();
+  if (bypass && ["connected", "disconnected", "expired"].includes(state.key)) state = { ...state, key: "bypassed", entry: bypass };
+  return state;
+}
 function refresh() {
-  if (!refreshTask) refreshTask = refreshOnce().finally(() => { refreshTask = null; });
+  if (!refreshTask) refreshTask = refreshOnce().then(bypassed).finally(() => { refreshTask = null; });
   return refreshTask;
 }
 
@@ -252,7 +259,7 @@ function connect() {
   }
   const task = { version: ++generation };
   connectTask = task;
-  task.promise = connectOnce(task.version).finally(() => { if (connectTask === task) connectTask = null; });
+  task.promise = connectOnce(task.version).then(bypassed).finally(() => { if (connectTask === task) connectTask = null; });
   return task.promise;
 }
 

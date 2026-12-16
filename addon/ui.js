@@ -24,7 +24,8 @@ async function render(rescan = false) {
     document.getElementById("checked").textContent = t("last_check") + " " + (view.checked ? new Date(view.checked).toLocaleTimeString() : t("never"));
     document.getElementById("expires").textContent = view.key === "connected" ?
       (view.expires ? t("session_until") + " " + new Date(view.expires).toLocaleString() : t("session_unknown")) : "";
-    document.getElementById("error").textContent = view.error ? t(view.error) : "";
+    document.getElementById("error").textContent = view.key === "bypassed" ? browser.i18n.getMessage("bypassed_help", [view.entry]) :
+      view.error ? t(view.error) : "";
     const action = document.getElementById("primary");
     action.dataset.action = view.stopPending || ["connected", "signing_in"].includes(view.key) ? "disconnect" : "connect";
     action.textContent = t(view.key === "expired" ? "sign_again" : action.dataset.action);

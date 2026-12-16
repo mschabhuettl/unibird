@@ -444,3 +444,15 @@ test("the popup says where the helper comes from when it is missing", async () =
   await vm.runInContext("render()", context);
   assert.equal(ids.helperHint.hidden, true);
 });
+test("the popup names the \"No proxy for\" entry and where to remove it", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name },
+    runtime: { sendMessage: async () => ({ key: "bypassed", entry: ".uni-graz.at", candidates: [] }) } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  assert.equal(ids.error.textContent, "bypassed_help:.uni-graz.at");
+  assert.equal(ids.primary.disabled, false, "connecting must stay possible");
+});

@@ -20,7 +20,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   const transports = [];
   const pps = { newProxyInfo: (type, host, port, user, pass, flags, timeout, failover) => ({ type, host, port, flags, failover }),
     registerChannelFilter: (filter, priority) => { registered = filter; position = priority; }, unregisterChannelFilter: () => { registered = null; } };
-  let observer;
+  let observer, proxyObserver = null;
   const notified = [];
   // The main mail window, as Services.wm finds it.
   const windows = { mail: null };
@@ -31,7 +31,8 @@ function fixture({ initial = [], late = false, before = null } = {}) {
     searchLoginsAsync: async query => logins.filter(login => login.origin === query.origin && login.httpRealm === query.httpRealm),
     removeLoginAsync: async login => { logins.splice(logins.indexOf(login), 1); },
   }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => notified.push(topic) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
-    addObserver: (_prefix, value) => { observer = value; }, removeObserver: () => { observer = null; },
+    addObserver: (prefix, value) => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = value; else observer = value; },
+    removeObserver: prefix => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = null; else observer = null; },
     getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
     setStringPref: (key, value) => prefs.set(key, value), savePrefFile() {},
     prefHasUserValue: key => prefs.has(key), getBoolPref: key => prefs.get(key),
@@ -66,7 +67,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   extension.onStartup();
   // A connection to the dead port: the listener must take it and close it at once.
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
-  return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
+  return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
     watching: () => ({ observer: observer !== null, servers: serverListener !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
@@ -1240,4 +1241,34 @@ test("after a dispatch that failed the filter's next decision queues the check a
   const reads = f.reads.count;
   await outsideRules(f);
   assert.equal(f.reads.count, reads, "checks went on after the queued one ran");
+});
+// Thunderbird drops every filter's result for a host on its "No proxy for" list.
+test("a \"No proxy for\" entry covering a university endpoint is named, closes its connections and stops the add-on's fetch", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const connected = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await connected, true);
+  assert.equal((await f.api.inspect()).bypass, null);
+  let closed = 0, biffs = 0;
+  f.incoming.closeCachedConnections = () => { closed++; };
+  f.incoming.performBiff = () => { biffs++; };
+  f.prefs.set("network.proxy.no_proxies_on", "localhost, .test");
+  f.proxyListChanged();
+  assert.equal((await f.api.inspect()).bypass, ".test");
+  assert.ok(closed > 0, "connections stayed open");
+  await f.api.checkMail(true);
+  assert.equal(biffs, 0, "the add-on fetched mail that goes direct");
+  // Removed: recovered without a restart.
+  f.prefs.set("network.proxy.no_proxies_on", "localhost");
+  f.proxyListChanged();
+  assert.equal((await f.api.inspect()).bypass, null);
+  await f.api.checkMail(true);
+  assert.equal(biffs, 1);
+});
+test("a \"No proxy for\" entry stored before the start covers a candidate and closes its connections at once", async () => {
+  let closed = 0;
+  const f = fixture({ initial: [["network.proxy.no_proxies_on", "mail.test:993"]], before: ({ incoming }) => { incoming.closeCachedConnections = () => { closed++; }; } });
+  assert.equal((await f.api.inspect()).bypass, "mail.test:993");
+  assert.ok(closed > 0);
 });
