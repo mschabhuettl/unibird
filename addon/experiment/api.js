@@ -12,6 +12,11 @@ let portRevision = 0;
 let filter = null;
 let pending = false;
 let queued = false;
+// A check that failed, by a throw or a read it caught; set only there, so a notification during
+// a working check is no failure.
+let failed = false;
+// A check that could not be queued: the filter checks before every decision until one is.
+let undispatched = false;
 let deadSocket = null;
 let deadPort = 9;
 let university;
@@ -96,8 +101,8 @@ function accountRules(accountId, confirmed = false) {
   // The expected cases are named; any other failure of a read is no answer and goes up.
   if (!account || !account.incomingServer || account.incomingServer.type !== "imap") throw new Error("account_missing");
   const incoming = account.incomingServer;
-  const host = (incoming.hostName ?? incoming.hostname).toLowerCase();
-  const identities = [...account.identities].filter(identity => policy.isUniversity(identity.email, university.domain));
+  const host = (incoming.hostName ?? incoming.hostname ?? "").toLowerCase();
+  const identities = [...account.identities].filter(identity => policy.isUniversity(identity.email || "", university.domain));
   if (!confirmed && (!identities.length || !university.mailHosts.includes(host))) throw new Error("account_missing");
   // tls: implicit TLS, for the probe; socket: the full setting (none, STARTTLS, TLS), for comparing.
   const rules = [{ host, port: incoming.port, tls: incoming.socketType === 3, socket: incoming.socketType }];
@@ -122,12 +127,13 @@ function accountRules(accountId, confirmed = false) {
       if (own) error = "smtp_missing";
       continue;
     }
-    if (!university.mailHosts.includes(smtp.hostname.toLowerCase())) {
-      if (own && !outside.includes(smtp.hostname.toLowerCase())) outside.push(smtp.hostname.toLowerCase());
+    const name = (smtp.hostname ?? "").toLowerCase();
+    if (!university.mailHosts.includes(name)) {
+      if (own && !outside.includes(name)) outside.push(name);
       if (own) direct.push(identity.key);
       continue;
     }
-    rules.push({ host: smtp.hostname.toLowerCase(), port: smtp.port || (smtp.socketType === 3 ? 465 : 587),
+    rules.push({ host: name, port: smtp.port || (smtp.socketType === 3 ? 465 : 587),
       tls: smtp.socketType === 3, socket: smtp.socketType });
     tunnelled.push(identity.key);
   }
@@ -198,7 +204,7 @@ function validateMapping() {
     return true;
   } catch (error) {
     // An account that is gone is expected; any other failure leaves the check pending.
-    if (error?.message !== "account_missing") pending = true;
+    if (error?.message !== "account_missing") pending = failed = true;
     activePort = 0;
     portRevision++;
     return false;
@@ -216,7 +222,7 @@ function protectCandidates() {
       found.push({ ...accountRules(account.key), account: account.key });
     } catch (error) {
       // Not a university IMAP account; any other failure leaves the check pending.
-      if (error?.message !== "account_missing") pending = true;
+      if (error?.message !== "account_missing") pending = failed = true;
     }
   }
   // Guard entries are kept only for servers still found. A server that is no longer one gets
@@ -243,9 +249,10 @@ function protectCandidates() {
     }
   }
   // A stored mapping is replaced even without rules, so its dropped guard entries are gone.
-  if (rules.length || mapping) {
-    mapping = { accountId: null, enabled: true, guard, servers, reconfirm: false, rules: unique(rules) };
-    // Closed first: a save that fails leaves no connection open.
+  const next = { accountId: null, enabled: true, guard, servers, reconfirm: false, rules: unique(rules) };
+  // Only a changed mapping is stored, and its connections closed first: a save that fails leaves none open.
+  if ((rules.length || mapping) && JSON.stringify(next) !== JSON.stringify(mapping)) {
+    mapping = next;
     closeIncoming();
     save();
   }
@@ -255,11 +262,13 @@ function protectCandidates() {
 // comes back if the check fails.
 function check() {
   pending = false;
+  failed = false;
   try {
     protectCandidates();
     validateMapping();
   } catch (error) {
     pending = true;
+    failed = true;
     throw error;
   }
 }
@@ -272,9 +281,10 @@ const preferenceObserver = {
       // checked now, by the filter before its next decision, and right after. The flag stands
       // before anything can fail, and this check leaves it, as the change may not be held yet.
       pending = true;
-      if (!queued) {
+      if (!queued || undispatched) {
         queued = true;
-        // A check that cannot be queued leaves the way open for the next change.
+        // A check that cannot be queued stays queued for the filter, which then checks before every
+        // decision; the next change tries again.
         try {
           Services.tm.dispatchToMainThread(() => {
             queued = false;
@@ -284,8 +294,9 @@ const preferenceObserver = {
               if (filter) check();
             } catch (_) { /* The flag stands: the filter checks before its next decision. */ }
           });
+          undispatched = false;
         } catch (_) {
-          queued = false;
+          undispatched = true;
         }
       }
       protectCandidates();
@@ -330,15 +341,11 @@ function register() {
         // state before it. If it fails, university hosts are blocked.
         // While a check is queued, before every decision: Thunderbird may hold the change only now.
         if (pending || queued) {
-          let failed = false;
           try {
             check();
-          } catch (_) {
-            failed = true;
-          }
-          // A check that failed, by a throw or a read it caught, leaves the flag: university hosts
-          // stay blocked.
-          if ((failed || pending) && university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
+          } catch (_) { /* Marked as failed. */ }
+          // While the check fails, university hosts stay blocked.
+          if (failed && university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
         }
         if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {
           result = proxy(activePort);
@@ -446,6 +453,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     filter = null;
     pending = false;
     queued = false;
+    failed = false;
+    undispatched = false;
     deadSocket?.close();
     deadSocket = null;
     // On an update the guard stays on, so Thunderbird does not fetch mail directly in the

@@ -1036,3 +1036,61 @@ test("the confirmed account's connections are closed before a gained endpoint is
   assert.deepEqual(order.slice(0, 2), ["close", "save"]);
   await new Promise(resolve => setImmediate(resolve));
 });
+// The too strict direction: an expected case is no failed check, a university port outside the rules stays direct.
+const outsideRules = f => direct(f, 2700);
+test("an identity without an address and an outgoing server without a name fail no check", async () => {
+  const f = fixture();
+  f.account.identities.push({ key: "id3", email: null, smtp: { hostname: null, port: 25, socketType: 0 } });
+  f.changed("mail.account.account1.identities");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await outsideRules(f), true, "a university port outside the rules was blocked after a check that did not fail");
+});
+test("the candidates' mapping is stored only when it changed", async () => {
+  const f = fixture();
+  let saves = 0;
+  const saving = f.prefs.set.bind(f.prefs);
+  f.prefs.set = (name, value) => { if (name === "extensions.unibird.mapping") saves++; return saving(name, value); };
+  f.changed("mail.server.server1.port");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(saves, 0, "an unchanged mapping was stored again");
+});
+test("a notification during the filter's own working check blocks nothing", async () => {
+  const f = fixture();
+  f.changed("mail.server.server1.port");
+  // Fires in the filter's check: a nested notification from a pref the check itself causes.
+  let once = true;
+  f.reads.hook = () => { if (once) { once = false; f.changed("mail.smtp.defaultserver"); } };
+  assert.equal(await outsideRules(f), true, "a university decision was blocked though no check failed");
+  assert.equal(once, false);
+  f.reads.hook = null;
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("after a dispatch that failed the filter checks before every decision until one succeeds", async () => {
+  const f = fixture();
+  f.reads.dispatchFails = true;
+  f.changed("mail.server.server1.port");
+  for (let decision = 0; decision < 3; decision++) {
+    const before = f.reads.count;
+    await outsideRules(f);
+    assert.ok(f.reads.count > before, `decision ${decision} did not check`);
+  }
+  f.reads.dispatchFails = false;
+  f.changed("mail.server.server1.port");
+  await new Promise(resolve => setImmediate(resolve));
+  const before = f.reads.count;
+  await outsideRules(f);
+  assert.equal(f.reads.count, before, "checks went on after a dispatch succeeded");
+});
+for (const [name, setup] of [
+  ["an account without a server", f => { f.accounts.push({ key: "account9", incomingServer: null, identities: [] }); f.changed("mail.accountmanager.accounts"); }],
+  ["the confirmed account gone", async f => { await f.api.choose("account1", true); f.accounts.splice(f.accounts.indexOf(f.account), 1); f.changed("mail.accountmanager.accounts"); }],
+  ["an identity whose outgoing server is no SMTP server", f => { f.prefs.set("mail.smtp.defaultserver", "throw"); f.account.identities[0].smtp = null; f.changed("mail.smtp.defaultserver"); }],
+  ["the observer's own working check", f => { f.changed("mail.server.server1.port"); }],
+]) {
+  test(`after a check with ${name} a university port outside the rules stays direct`, async () => {
+    const f = fixture();
+    await setup(f);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await outsideRules(f), true);
+  });
+}
