@@ -955,3 +955,25 @@ test("a \"No proxy for\" entry that comes while connecting is shown once connect
   assert.equal(view.key, "connected");
   assert.equal(view.bypass, "mail.test", "the warning that came while connecting was not shown");
 });
+test("with an account to confirm again, a stop still owed is tried again and a tunnel not wanted is stopped, as status requests keep it alive", async () => {
+  for (const want of [true, false]) {
+    const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: want } });
+    f.account.reconfirm = true;
+    f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+    const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+    f.setStatus(running);
+    await settle();
+    const stops = () => f.counters.messages.filter(message => message.action === "stop").length;
+    if (want) {
+      // Disconnecting fails: the helper still reports the tunnel.
+      await f.listeners.message({ action: "disconnect" });
+      assert.equal((await f.listeners.message({ action: "view" })).stopPending, true);
+    } else assert.ok(stops() > 0, "a tunnel not wanted was kept alive");
+    const before = stops();
+    f.setStatus({ running: false, missing: [] });
+    await f.listeners.message({ action: "refresh" });
+    if (want) assert.ok(stops() > before, "the owed stop was not tried again");
+    const view = await f.listeners.message({ action: "view" });
+    assert.deepEqual([view.key, view.stopPending, view.running], ["reconfirm", false, false]);
+  }
+});
