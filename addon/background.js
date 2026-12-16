@@ -302,7 +302,7 @@ async function connectOnce(version) {
         if (version !== generation) { await browser.unibird.setPort(0); return; }
         markConnected();
         state = { key: "connected", checked: Date.now(), expires: response.expires, error: null };
-        await browser.unibird.checkMail();
+        await browser.unibird.checkMail(true);
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -422,7 +422,7 @@ browser.alarms.onAlarm.addListener(async alarm => {
   // Every 10 s while a connection is wanted or a stop is pending; otherwise once a minute, as
   // each request of an idle profile starts the helper.
   if (alarm.name === "status" && (wantConnection || stopPending || Date.now() - state.checked >= IDLE_CHECK)) await refresh();
-  if (alarm.name === "mail") { await refresh(); await browser.unibird.checkMail(); }
+  if (alarm.name === "mail") { await refresh(); await browser.unibird.checkMail(false); }
 });
 browser.runtime.onInstalled.addListener(details => {
   if (details.reason === "install") browser.runtime.openOptionsPage();

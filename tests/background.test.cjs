@@ -26,7 +26,7 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
     accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
     unibird: { inspect: async () => ({ mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true }), hasSecret: async () => true,
       candidates: async () => accountList.filter(item => item.identities.some(identity => identity.email.endsWith("@edu.uni-graz.at"))),
-      setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async () => {} },
+      setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; } },
     windows: { create: async () => { counters.dialogs++; }, remove: async () => {} },
     notifications: { create: async () => { counters.notices++; if (noticeFailure) throw new Error("desktop_unavailable"); } },
     compose: { onBeforeSend: event("send") },
@@ -651,4 +651,14 @@ test("the popup's releases button opens the release page", async () => {
   f.browser.windows.openDefaultBrowser = async url => { opened = url; };
   await f.listeners.message({ action: "releases" });
   assert.equal(opened, "https://github.com/mschabhuettl/unibird/releases");
+});
+test("only the fetch right after connecting may ask for a password", async () => {
+  const f = fixture();
+  await tick();
+  f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && !f.counters.fetches?.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(f.counters.fetches, [true]);
+  await f.listeners.alarm({ name: "mail" });
+  assert.deepEqual(f.counters.fetches, [true, false]);
 });

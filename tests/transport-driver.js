@@ -18,7 +18,7 @@ async function send(identityId) {
     await browser.unibird.choose("account1", true);
     log({ probe: await browser.unibird.setPort(FIXTURE.proxy) });
     log({ checkMail: Date.now() / 1000 });
-    await browser.unibird.checkMail();
+    await browser.unibird.checkMail(true);
     await pause(15000);
     log({ promptDone: true });
     return;

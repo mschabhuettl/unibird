@@ -553,10 +553,11 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       async removeSecret(name) {
         await removeSecretLogins(name);
       },
-      async checkMail() {
+      async checkMail(interactive) {
         if (activePort && mapping?.enabled && validateMapping()) {
-          // With a mail window interactive, so a missing password is asked for: its msgWindow up to 140 ESR, a flag in 162.
-          const window = Services.wm.getMostRecentWindow("mail:3pane");
+          // Interactive with a mail window, so a missing password is asked for: its msgWindow up to 140 ESR, a flag in 162.
+          // Only the fetch right after connecting is: a cancelled prompt does not come back with every periodic fetch.
+          const window = interactive ? Services.wm.getMostRecentWindow("mail:3pane") : null;
           MailServices.accounts.getAccount(mapping.accountId).incomingServer.performBiff(
             Ci.nsIMsgWindow ? window?.msgWindow ?? null : Boolean(window));
         }

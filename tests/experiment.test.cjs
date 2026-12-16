@@ -97,16 +97,22 @@ test("the fetch after connecting is interactive, so Thunderbird asks for a missi
   assert.equal(await connected, true);
   const msgWindow = {};
   f.windows.mail = { msgWindow };
-  await f.api.checkMail();
+  await f.api.checkMail(true);
   // Without a main window nothing fails: the fetch is not interactive.
   f.windows.mail = null;
-  await f.api.checkMail();
+  await f.api.checkMail(true);
   // Thunderbird 162 has no nsIMsgWindow; a flag makes the fetch interactive, only with a mail window.
   delete f.ci.nsIMsgWindow;
-  await f.api.checkMail();
+  await f.api.checkMail(true);
   f.windows.mail = {};
-  await f.api.checkMail();
-  assert.equal(biffs.length, 4);
+  await f.api.checkMail(true);
+  // The periodic fetch never asks: a cancelled prompt does not come back every five minutes.
+  await f.api.checkMail(false);
+  f.ci.nsIMsgWindow = {};
+  f.windows.mail = { msgWindow };
+  await f.api.checkMail(false);
+  assert.deepEqual(biffs.slice(4), [false, null]);
+  assert.equal(biffs.length, 6);
   assert.equal(biffs[0], msgWindow);
   assert.equal(biffs[1], null);
   assert.equal(biffs[2], false);
