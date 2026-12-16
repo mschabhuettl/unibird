@@ -1,0 +1,70 @@
+{
+  "manifest_version": 2,
+  "name": "UniBird",
+  "version": "0.1.0",
+  "description": "__MSG_description__",
+  "default_locale": "en",
+  "author": "Matthias Schabh\u00fcttl",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "unibird@mschabhuettl.github.io",
+      "strict_min_version": "140.0",
+      "strict_max_version": "162.*"
+    }
+  },
+  "permissions": [
+    "accountsRead",
+    "compose",
+    "storage",
+    "nativeMessaging",
+    "cookies",
+    "notifications",
+    "alarms",
+    "https://univpn.uni-graz.at/*",
+    "https://login.uni-graz.at/*"
+  ],
+  "optional_permissions": [
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": [
+      "university.js",
+      "policy.js",
+      "gateway.js",
+      "totp.js",
+      "autologin.js",
+      "background.js"
+    ]
+  },
+  "browser_action": {
+    "default_title": "UniBird",
+    "default_popup": "popup.html",
+    "default_icon": "icons/bird.svg"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "64": "icons/bird.svg"
+  },
+  "experiment_apis": {
+    "unibird": {
+      "schema": "experiment/schema.json",
+      "parent": {
+        "scopes": [
+          "addon_parent"
+        ],
+        "paths": [
+          [
+            "unibird"
+          ]
+        ],
+        "script": "experiment/api.js",
+        "events": [
+          "startup"
+        ]
+      }
+    }
+  }
+}

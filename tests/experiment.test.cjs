@@ -1,0 +1,1038 @@
+// SPDX-License-Identifier: MPL-2.0
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+function fixture({ initial = [], late = false, before = null } = {}) {
+  const prefs = new Map([["mail.server.server1.login_at_startup", true], ["mail.server.server2.login_at_startup", true], ...initial]);
+  const incoming = { key: "server1", type: "imap", hostName: "mail.test", username: "fixture", prettyName: "Uni", port: 993, socketType: 3, closeCachedConnections() {}, performBiff() {} };
+  const account = { key: "account1", incomingServer: incoming, identities: [{ key: "id1", email: "test@edu.uni-graz.at" }] };
+  // The university address as a send-as identity of a foreign mailbox: not a university account.
+  const foreignServer = { key: "server2", type: "imap", hostName: "imap.example.com", prettyName: "Private", port: 993, socketType: 3, closeCachedConnections() {}, performBiff() {} };
+  const foreignAccount = { key: "account2", incomingServer: foreignServer, identities: [{ key: "id2", email: "test@edu.uni-graz.at" }] };
+  // late: the university account is set up only after the add-on started.
+  const accounts = late ? [foreignAccount] : [account, foreignAccount];
+  let registered, closed = false, position, listener = null, addonListener = null, serverListener = null;
+  const accepted = [];
+  const pendingProbes = [];
+  // reads: how often the accounts are listed, as a check does; hook runs on each.
+  const reads = { count: 0, hook: null, dispatched: 0 };
+  const transports = [];
+  const pps = { newProxyInfo: (type, host, port, user, pass, flags, timeout, failover) => ({ type, host, port, flags, failover }),
+    registerChannelFilter: (filter, priority) => { registered = filter; position = priority; }, unregisterChannelFilter: () => { registered = null; } };
+  let observer;
+  const notified = [];
+  // The password store with one entry per secret of the automatic sign-in.
+  const logins = [{ origin: "chrome://unibird", httpRealm: "UniBird totp" }, { origin: "chrome://unibird", httpRealm: "UniBird twofa" },
+    { origin: "imap://mail.test", httpRealm: "imap://mail.test" }];
+  const services = { logins: {
+    searchLoginsAsync: async query => logins.filter(login => login.origin === query.origin && login.httpRealm === query.httpRealm),
+    removeLoginAsync: async login => { logins.splice(logins.indexOf(login), 1); },
+  }, obs: { notifyObservers: (_subject, topic) => notified.push(topic) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
+    addObserver: (_prefix, value) => { observer = value; }, removeObserver: () => { observer = null; },
+    getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
+    setStringPref: (key, value) => prefs.set(key, value), savePrefFile() {},
+    prefHasUserValue: key => prefs.has(key), getBoolPref: key => prefs.get(key),
+    setBoolPref: (key, value) => prefs.set(key, value), clearUserPref: key => prefs.delete(key),
+  }, scriptloader: { loadSubScript: (path, scope) => vm.runInNewContext(fs.readFileSync(`addon/${path}`, "utf8"), scope) } };
+  const context = vm.createContext({ Services: services,
+    ChromeUtils: { importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener = value; }, removeAddonListener: () => { addonListener = null; } } } :
+      path.includes("ExtensionCommon") ? { ExtensionCommon: { ExtensionAPI: class {} } } : path.includes("MailServices") ?
+      { MailServices: { accounts: { getAccount: key => accounts.find(item => item.key === String(key)), get accounts() { reads.count++; reads.hook?.(); return accounts; }, allServers: [incoming, foreignServer],
+        addIncomingServerListener: value => { serverListener = value; }, removeIncomingServerListener: () => { serverListener = null; } }, outgoingServer: { getServerByIdentity: identity => identity.smtp ? { QueryInterface: () => identity.smtp } : prefs.get("mail.smtp.defaultserver") === "none" ? null : ({ QueryInterface() { if (prefs.get("mail.smtp.defaultserver") === "throw") throw Object.assign(new Error("NS_ERROR_NO_INTERFACE"), { result: 0x80004002 }); return prefs.get("mail.smtp.defaultserver") === "foreign" ? { hostname: "smtp.example.com", port: 587, socketType: 2 } : prefs.get("mail.smtp.defaultserver") === "smtp2" ?
+        { hostname: "mail.test", port: 2525, socketType: 2 } : { hostname: "mail.test", port: 587, socketType: 2 }; } }) } } } : { setTimeout, clearTimeout }, generateQI() {} },
+    Cc: new Proxy({}, { get: (_, name) => name.includes("protocol-proxy") ? { getService: () => pps } : name.includes("socket-transport") ? { getService: () => ({
+        // Each pending probe delivers one read event; null ends the stream.
+        createTransport: types => { transports.push([...types]); return { close() {}, openInputStream: () => { const input = { data: "", ended: false, QueryInterface() { return this; }, close() {},
+          available() { if (input.ended && !input.data) throw new Error("NS_BASE_STREAM_CLOSED"); return input.data.length; },
+          asyncWait(callback) { pendingProbes.push((data = "* OK IMAP ready\r\n") => { if (data === null) input.ended = true; else input.data += data; callback.onInputStreamReady(input); }); } }; return input; } }; }
+      }) } : name.includes("scriptableinputstream") ? { createInstance: () => ({ init(stream) { this.stream = stream; },
+        read(count) { const part = this.stream.data.slice(0, count); this.stream.data = this.stream.data.slice(count); return part; } }) } :
+      { createInstance: () => ({ init() {}, port: 43210, asyncListen(value) { listener = value; }, close() { closed = true; listener = null; } }) } }),
+    Ci: { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 } }, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 },
+  });
+  // The fixture's university mail server stands in for the real one.
+  const university = fs.readFileSync("addon/university.js", "utf8").replace('"email.uni-graz.at"', '"mail.test"');
+  assert.notEqual(university, fs.readFileSync("addon/university.js", "utf8"));
+  vm.runInContext(university, context);
+  for (const file of ["policy.js", "experiment/api.js"]) vm.runInContext(fs.readFileSync(`addon/${file}`, "utf8"), context);
+  const extension = new context.unibird();
+  extension.extension = { id: "unibird@mschabhuettl.github.io", rootURI: { resolve: path => path } };
+  // before: changes made while Thunderbird was closed.
+  before?.({ account, incoming, accounts });
+  extension.onStartup();
+  // A connection to the dead port: the listener must take it and close it at once.
+  const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
+  return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
+    watching: () => ({ observer: observer !== null, servers: serverListener !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts };
+}
+test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const apply = uri => new Promise(resolve => f.filter().applyFilter({ URI: uri }, null, { onProxyFilterResult: resolve }));
+  const blocked = await apply({ asciiHost: "mail.test", port: 993 });
+  assert.equal(blocked.host, "127.0.0.1");
+  assert.equal(blocked.port, 43210);
+  assert.equal(blocked.flags, 1);
+  assert.equal(blocked.failover, null);
+  assert.equal(await apply({ asciiHost: "mail.test", port: 443 }), null);
+  assert.equal(await apply({ asciiHost: "other.test", port: 993 }), null);
+  assert.equal((await apply({ get asciiHost() { throw new Error("forced"); } })).port, 43210);
+  await f.api.choose("account1", false);
+  assert.equal(await apply({ asciiHost: "mail.test", port: 993 }), null);
+  f.extension.onShutdown(false);
+  assert.equal(f.filter(), null);
+  assert.equal(f.closed(), true);
+});
+test("startup guard is persisted and restored on disabling", async () => {
+  const f = fixture();
+  f.prefs.set("mail.server.server1.login_at_startup", true);
+  await f.api.choose("account1", true);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false);
+  assert.equal(f.prefs.get("mail.server.server1.check_new_mail"), false);
+  assert.ok(JSON.parse(f.prefs.get("extensions.unibird.mapping")).guard);
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true);
+  assert.equal(f.prefs.has("mail.server.server1.check_new_mail"), false);
+});
+test("account endpoint changes are blocked before background polling", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.incoming.hostName = "changed.test";
+  f.incoming.port = 1993;
+  f.changed("mail.server.server1.hostname");
+  const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "changed.test", port: 1993 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(result?.port, 43210);
+  assert.equal((await f.api.inspect()).valid, false);
+});
+test("implicit default mail ports remain protected", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: -1, scheme: "imaps" } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(result?.port, 43210);
+});
+test("unconfirmed university accounts are blocked and filter runs after standard filters", async () => {
+  const f = fixture();
+  const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(result.port, 43210);
+  assert.equal(f.position(), 0xffffffff);
+  assert.equal((await f.api.inspect()).valid, false);
+});
+test("same-port status probe keeps a working route, and disconnect wins an in-flight probe", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const route = () => new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  const first = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await first, true);
+  const refresh = f.api.setPort(1080);
+  assert.equal((await route()).port, 1080);
+  await f.api.setPort(0);
+  f.pendingProbes.shift()();
+  assert.equal(await refresh, false);
+  assert.equal((await route()).port, 43210);
+});
+test("the dead port stays owned by the add-on: it listens, takes each connection and closes it, until shutdown", async () => {
+  const f = fixture();
+  assert.equal(f.closed(), false);
+  assert.equal(f.listening(), true);
+  assert.equal(f.connect().closed, true);
+  f.extension.onShutdown(false);
+  assert.equal(f.closed(), true);
+});
+test("the probe counts only an IMAP greeting, not any byte", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const foreign = f.api.setPort(1080);
+  f.pendingProbes.shift()("SSH-2.0-foreign\r\n");
+  assert.equal(await foreign, false);
+  const imap = f.api.setPort(1080);
+  f.pendingProbes.shift()("* PREAUTH ready\r\n");
+  assert.equal(await imap, true);
+});
+test("the probe reads a greeting that arrives in parts and decides on a complete line only", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const split = f.api.setPort(1080);
+  f.pendingProbes.shift()("* ");
+  await new Promise(resolve => setTimeout(resolve, 50));
+  f.pendingProbes.shift()("OK IMAP ready\r\n");
+  assert.equal(await split, true);
+  const cut = f.api.setPort(1080);
+  f.pendingProbes.shift()("* OK IMAP");
+  f.pendingProbes.shift()(null);
+  assert.equal(await cut, false, "a greeting cut off by the end of the stream counts as one");
+  const endless = f.api.setPort(1080);
+  f.pendingProbes.shift()("* OK " + "x".repeat(600));
+  assert.equal(await endless, false, "a first line without its end within 512 bytes counted as a greeting");
+  const inside = f.api.setPort(1080);
+  f.pendingProbes.shift()("x * OK IMAP ready\r\n");
+  assert.equal(await inside, false, "a greeting found inside the line counted");
+  const later = f.api.setPort(1080);
+  f.pendingProbes.shift()("SSH-2.0-foreign\r\n* OK IMAP ready\r\n");
+  assert.equal(await later, false, "a greeting on a later line counted");
+});
+test("an error in the filter blocks the mapped host (or an unreadable host) and leaves other hosts alone", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const apply = uri => new Promise(resolve => f.filter().applyFilter({ URI: uri }, null, { onProxyFilterResult: resolve }));
+  assert.equal(await apply({ asciiHost: "other.test", get port() { throw new Error("forced"); } }), null);
+  assert.equal((await apply({ asciiHost: "MAIL.test", get port() { throw new Error("forced"); } })).port, 43210);
+  assert.equal((await apply({ get asciiHost() { throw new Error("forced"); } })).port, 43210);
+});
+test("removing the add-on clears its stored mapping; disabling and a cancelled removal keep it", async () => {
+  const disabled = fixture();
+  await disabled.api.choose("account1", true);
+  disabled.addons().onUninstalling({ id: "other@example" });
+  disabled.extension.onShutdown(false);
+  assert.ok(disabled.prefs.has("extensions.unibird.mapping"));
+  const cancelled = fixture();
+  await cancelled.api.choose("account1", true);
+  cancelled.addons().onUninstalling({ id: "unibird@mschabhuettl.github.io" });
+  cancelled.addons().onOperationCancelled({ id: "unibird@mschabhuettl.github.io" });
+  cancelled.extension.onShutdown(false);
+  assert.ok(cancelled.prefs.has("extensions.unibird.mapping"));
+  const removed = fixture();
+  await removed.api.choose("account1", true);
+  assert.equal(removed.prefs.get("mail.server.server1.login_at_startup"), false);
+  removed.addons().onUninstalling({ id: "unibird@mschabhuettl.github.io" });
+  removed.extension.onShutdown(false);
+  assert.equal(removed.prefs.has("extensions.unibird.mapping"), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(removed.logins.map(login => login.origin), ["imap://mail.test"], "the add-on's own secrets stay behind");
+  assert.equal(disabled.logins.length, 3, "disabling keeps the secrets");
+  assert.equal(removed.prefs.get("mail.server.server1.login_at_startup"), true, "the guard is restored first");
+  assert.equal(removed.addons(), null);
+});
+test("an update keeps the startup guard and the mapping for the new version and clears the startup cache", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.addons().onInstalling({ id: "unibird@mschabhuettl.github.io" });
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false, "the guard stays on until the new version runs");
+  assert.ok(f.prefs.has("extensions.unibird.mapping"));
+  assert.deepEqual(f.notified, ["startupcache-invalidate"]);
+  const quit = fixture();
+  quit.extension.onShutdown(true);
+  assert.deepEqual(quit.notified, []);
+});
+test("only accounts on a university mail server are candidates, protected before confirmation or choosable", async () => {
+  const f = fixture();
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false, "the university account is protected at once");
+  assert.equal(f.prefs.get("mail.server.server2.login_at_startup"), true, "a foreign mailbox with a university identity is left alone");
+  const apply = uri => new Promise(resolve => f.filter().applyFilter({ URI: uri }, null, { onProxyFilterResult: resolve }));
+  assert.equal(await apply({ asciiHost: "imap.example.com", port: 993 }), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(await f.api.candidates())),
+    [{ id: "account1", name: "Uni", host: "mail.test", outside: [], error: null, reconfirm: false, identities: [{ id: "id1", email: "test@edu.uni-graz.at", direct: false, tunnelled: true }] }]);
+  await assert.rejects(f.api.choose("account2", true), /account_missing/);
+});
+test("a new default outgoing server is blocked at once for an identity without its own", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.prefs.set("mail.smtp.defaultserver", "smtp2");
+  f.changed("mail.smtp.defaultserver");
+  const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 2525 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(result?.port, 43210);
+  assert.equal((await f.api.inspect()).valid, false);
+});
+test("a failed update leaves no update mark: a later disable restores the guard", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.addons().onInstalling({ id: "unibird@mschabhuettl.github.io" });
+  f.addons().onOperationCancelled({ id: "unibird@mschabhuettl.github.io" });
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true);
+});
+
+test("without an outgoing server the incoming endpoint stays protected, also after it changes", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  // The last outgoing server is deleted, then the IMAP port changes.
+  f.prefs.set("mail.smtp.defaultserver", "none");
+  f.changed("mail.smtp.defaultserver");
+  f.incoming.port = 1993;
+  f.changed("mail.server.server1.port");
+  const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 1993 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(result?.port, 43210, "the changed IMAP port went direct");
+  assert.equal((await f.api.inspect()).valid, false);
+  assert.equal(await f.api.setPort(1080), false, "a configuration error must keep the tunnel port off");
+});
+
+for (const stored of ["{", "5", "{}", '{"accountId":"account1","enabled":true}']) {
+  test(`an unreadable stored mapping (${stored}) still leaves the filter in place, blocking university accounts`, async () => {
+    const f = fixture({ initial: [["extensions.unibird.mapping", stored]] });
+    assert.ok(f.filter(), "no filter registered");
+    const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+    assert.equal(result?.port, 43210);
+  });
+}
+
+test("an outgoing server off the university list is neither blocked nor tunnelled, and the choice says so", async () => {
+  const f = fixture({ initial: [["mail.smtp.defaultserver", "foreign"]] });
+  const apply = uri => new Promise(resolve => f.filter().applyFilter({ URI: uri }, null, { onProxyFilterResult: resolve }));
+  assert.equal(await apply({ asciiHost: "smtp.example.com", port: 587 }), null, "a foreign outgoing server is blocked before any choice");
+  assert.equal((await apply({ asciiHost: "mail.test", port: 993 }))?.port, 43210);
+  const [candidate] = JSON.parse(JSON.stringify(await f.api.candidates()));
+  assert.deepEqual(candidate.outside, ["smtp.example.com"]);
+  assert.deepEqual(candidate.identities, [{ id: "id1", email: "test@edu.uni-graz.at", direct: true, tunnelled: false }]);
+  await f.api.choose("account1", true);
+  const connected = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await connected, true);
+  assert.equal(await apply({ asciiHost: "smtp.example.com", port: 587 }), null, "a foreign outgoing server goes through the tunnel");
+});
+test("the confirmed account stays in the choice after its server moved off the list, to be switched off, not on", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.incoming.hostName = "changed.test";
+  f.changed("mail.server.server1.hostname");
+  assert.deepEqual(JSON.parse(JSON.stringify((await f.api.candidates()).map(item => [item.id, item.host, item.error]))),
+    [["account1", "changed.test", "host_outside"]]);
+  await f.api.choose("account1", false);
+  assert.equal((await f.api.inspect()).mapping.enabled, false);
+  await assert.rejects(f.api.choose("account1", true), /host_outside/);
+});
+test("a confirmed account without a usable outgoing server stays in the choice and can be switched off", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.prefs.set("mail.smtp.defaultserver", "none");
+  f.changed("mail.smtp.defaultserver");
+  assert.deepEqual(JSON.parse(JSON.stringify((await f.api.candidates()).map(item => [item.id, item.error]))), [["account1", "smtp_missing"]]);
+  await f.api.choose("account1", false);
+  assert.equal((await f.api.inspect()).mapping.enabled, false);
+  await assert.rejects(f.api.choose("account1", true), /smtp_missing/);
+});
+
+const direct = (f, port) => new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port } }, null, { onProxyFilterResult: resolve }))
+  .then(result => result === null);
+test("changing the sender address of the confirmed account does not end the tracking of its incoming server", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.account.identities[0].email = "test@private.test";
+  f.changed("mail.identity.id1.useremail");
+  f.incoming.port = 143;
+  f.incoming.socketType = 2;
+  f.changed("mail.server.server1.port");
+  assert.equal(await direct(f, 143), false, "the new IMAP port went direct");
+  assert.equal((await f.api.inspect()).valid, false);
+});
+test("every outgoing server of the confirmed account on the university host is covered, whatever the sender address", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  // The sender address moves to another domain, then the outgoing port changes.
+  f.account.identities[0].email = "test@private.test";
+  f.changed("mail.identity.id1.useremail");
+  f.account.identities[0].smtp = { hostname: "mail.test", port: 465, socketType: 3 };
+  f.changed("mail.smtpserver.smtp1.port");
+  assert.equal(await direct(f, 465), false, "the new outgoing port of a changed sender went direct");
+  // A second identity with another address sends through a second entry on the university host.
+  const g = fixture();
+  g.account.identities.push({ key: "id3", email: "me@private.test", smtp: { hostname: "mail.test", port: 2526, socketType: 2 } });
+  await g.api.choose("account1", true);
+  assert.equal(await direct(g, 2526), false, "the outgoing server of a non-university identity went direct");
+  assert.deepEqual(JSON.parse(JSON.stringify((await g.api.candidates())[0].identities)),
+    [{ id: "id1", email: "test@edu.uni-graz.at", direct: false, tunnelled: true }, { id: "id3", email: "me@private.test", direct: false, tunnelled: true }]);
+  // Off the university list it stays an ordinary direct server, not named.
+  const h = fixture();
+  h.account.identities.push({ key: "id3", email: "me@private.test", smtp: { hostname: "smtp.example.com", port: 587, socketType: 2 } });
+  await h.api.choose("account1", true);
+  const candidate = (await h.api.candidates())[0];
+  assert.deepEqual(JSON.parse(JSON.stringify([candidate.outside, candidate.error])), [[], null]);
+  assert.equal(candidate.identities[1].tunnelled, false);
+});
+// Each one valid but for one field: it must count as none, so the account is not taken as confirmed.
+const rule = { host: "mail.test", port: 993, tls: true };
+for (const stored of [{ accountId: ["account1"], enabled: true, rules: [rule], guard: {}, reconfirm: false },
+  { accountId: "account1", enabled: "yes", rules: [rule], guard: {}, reconfirm: false },
+  { accountId: "account1", enabled: true, rules: [rule], guard: { "mail.server.server1.login_at_startup": "x" }, reconfirm: false },
+  { accountId: "account1", enabled: true, rules: [rule], guard: 5, reconfirm: false },
+  { accountId: "account1", enabled: true, rules: [rule], guard: {}, reconfirm: "no" }]) {
+  test(`a stored mapping wrong in one field (${JSON.stringify(stored)}) confirms no account`, async () => {
+    const f = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify(stored)]] });
+    assert.equal((await f.api.inspect()).mapping.accountId, null);
+  });
+}
+test("a confirmed account whose rules stand but whose configuration fails is not valid", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.account.identities[0].email = "test@private.test";
+  f.changed("mail.identity.id1.useremail");
+  assert.equal((await f.api.inspect()).valid, false);
+  assert.equal(await f.api.setPort(1080), false);
+});
+test("an account that is not IMAP is no university account", async () => {
+  const f = fixture();
+  f.incoming.type = "pop3";
+  assert.deepEqual(JSON.parse(JSON.stringify(await f.api.candidates())), []);
+  await assert.rejects(f.api.choose("account1", true), /account_missing/);
+});
+test("removing the confirmed account blocks the university accounts found at once", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const server = { ...f.incoming, key: "server3", port: 1993 };
+  f.accounts.splice(0, 1, { key: "account3", incomingServer: server, identities: [{ key: "id3", email: "new@edu.uni-graz.at" }] });
+  f.changed("mail.accountmanager.accounts");
+  assert.equal(await direct(f, 1993), false, "a new university account went direct after the confirmed one was removed");
+});
+test("\"off\" holds only while its account exists; a university account found then is blocked", async () => {
+  const f = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "gone", enabled: false, rules: [], guard: {}, reconfirm: false })]] });
+  assert.equal(await direct(f, 993), false, "a university account went direct under the \"off\" of a removed account");
+  const g = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: false, rules: [], guard: {}, reconfirm: false })]] });
+  assert.equal(await direct(g, 993), true, "\"off\" for an existing account was not honoured");
+});
+test("an outgoing-server lookup that throws leaves the incoming server protected", async () => {
+  const f = fixture({ initial: [["mail.smtp.defaultserver", "throw"]] });
+  assert.equal(await direct(f, 993), false, "an unconfirmed university account went direct");
+  const g = fixture();
+  await g.api.choose("account1", true);
+  g.prefs.set("mail.smtp.defaultserver", "throw");
+  g.changed("mail.smtp.defaultserver");
+  g.incoming.port = 1993;
+  g.changed("mail.server.server1.port");
+  assert.equal(await direct(g, 1993), false, "the confirmed account's new port went direct");
+});
+for (const stored of ['{"rules":[null]}', '{"rules":[null],"enabled":true,"accountId":"account1"}', '{"rules":[],"enabled":true,"accountId":"gone"}',
+  '{"rules":[{"host":5,"port":"x"}],"enabled":true}', '{"rules":[],"enabled":"yes","accountId":"account1","guard":5}']) {
+  test(`a stored mapping of the wrong shape (${stored}) leaves no university endpoint without a rule`, async () => {
+    let f;
+    assert.doesNotThrow(() => { f = fixture({ initial: [["extensions.unibird.mapping", stored]] }); });
+    assert.equal(await direct(f, 993), false);
+    assert.doesNotThrow(() => f.extension.onShutdown(false));
+  });
+}
+test("a university account set up while the add-on runs is blocked once its server is loaded", async () => {
+  const f = fixture({ late: true });
+  assert.equal(f.prefs.get("extensions.unibird.mapping"), undefined);
+  // Thunderbird's order: the account exists and its server pref is written before it holds the server.
+  const created = { key: "account1", incomingServer: null, identities: [] };
+  f.accounts.push(created);
+  f.changed("mail.accountmanager.accounts");
+  created.identities.push(f.account.identities[0]);
+  f.changed("mail.account.account1.identities");
+  f.changed("mail.account.account1.server");
+  assert.equal(f.prefs.get("extensions.unibird.mapping"), undefined);
+  created.incomingServer = f.incoming;
+  f.serverLoaded(f.incoming);
+  const mapping = JSON.parse(f.prefs.get("extensions.unibird.mapping"));
+  assert.equal(mapping.enabled, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(mapping.rules)), [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }]);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false);
+  f.extension.onShutdown(false);
+  assert.deepEqual(plain(f.watching()), { observer: false, servers: false }, "observer or server listener left after shutdown");
+});
+// The confirmation covers the account's endpoints (host, port and TLS), not its list of identities.
+const stored = f => JSON.parse(f.prefs.get("extensions.unibird.mapping"));
+const plain = value => JSON.parse(JSON.stringify(value));
+const restarted = f => fixture({ initial: [["extensions.unibird.mapping", f.prefs.get("extensions.unibird.mapping")]] });
+test("an alias on the same outgoing server keeps the confirmation, also after a restart", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  let closed = 0;
+  f.incoming.closeCachedConnections = () => { closed++; };
+  const alias = { key: "id3", email: "alias@edu.uni-graz.at" };
+  f.account.identities.push(alias);
+  f.changed("mail.account.account1.identities");
+  assert.equal((await f.api.inspect()).valid, true);
+  assert.equal(closed, 0, "connections of an unchanged endpoint were closed");
+  assert.deepEqual(plain(stored(f).rules), [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }]);
+  const up = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await up, true);
+  const route = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 587 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(route.port, 1080, "the alias's endpoint did not go through the tunnel");
+  const g = restarted(f);
+  g.account.identities.push(alias);
+  assert.equal((await g.api.inspect()).valid, true);
+  assert.equal((await g.api.candidates())[0].reconfirm, false);
+});
+test("a removed identity keeps the confirmation without closing connections", async () => {
+  const f = fixture();
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at" });
+  await f.api.choose("account1", true);
+  assert.deepEqual(plain(stored(f).rules), [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }], "a shared endpoint was stored twice");
+  let closed = 0;
+  f.incoming.closeCachedConnections = () => { closed++; };
+  f.account.identities.pop();
+  f.changed("mail.account.account1.identities");
+  assert.equal((await f.api.inspect()).valid, true);
+  assert.equal(closed, 0);
+});
+test("an added endpoint on the university host needs confirming again, also after a restart", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const extra = { key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2525, socketType: 2 } };
+  f.account.identities.push(extra);
+  f.changed("mail.account.account1.identities");
+  assert.equal((await f.api.inspect()).valid, false);
+  assert.equal(await direct(f, 2525), false, "the added endpoint went direct");
+  assert.equal(stored(f).reconfirm, true);
+  assert.equal((await f.api.candidates())[0].reconfirm, true);
+  const g = restarted(f);
+  g.account.identities.push(extra);
+  assert.equal((await g.api.inspect()).valid, false, "a restart confirmed the added endpoint");
+  assert.equal(await direct(g, 2525), false);
+  // Confirming again covers exactly the current endpoints.
+  await g.api.choose("account1", true);
+  assert.equal((await g.api.inspect()).valid, true);
+  assert.equal(stored(g).reconfirm, false);
+  assert.deepEqual(plain(stored(g).rules), [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 },
+    { host: "mail.test", port: 2525, tls: false, socket: 2 }]);
+});
+test("a replaced endpoint or a changed TLS setting needs confirming again, also after a restart", async () => {
+  for (const smtp of [{ hostname: "mail.test", port: 465, socketType: 3 }, { hostname: "mail.test", port: 587, socketType: 3 },
+    { hostname: "mail.test", port: 587, socketType: 0 }]) {
+    const f = fixture();
+    await f.api.choose("account1", true);
+    f.account.identities[0].smtp = smtp;
+    f.changed("mail.smtpserver.smtp1.port");
+    assert.equal((await f.api.inspect()).valid, false, JSON.stringify(smtp));
+    const g = restarted(f);
+    g.account.identities[0].smtp = smtp;
+    assert.equal((await g.api.inspect()).valid, false, JSON.stringify(smtp));
+    assert.equal(await direct(g, smtp.port), false);
+  }
+});
+test("the start-up guard of a removed confirmed account does not touch another account that reuses its server key", async () => {
+  // server2 now belongs to another provider's account; the stored guard came from a removed one.
+  const guard = { "mail.server.server2.login_at_startup": false, "mail.server.server2.check_new_mail": false };
+  const f = fixture({ initial: [["mail.server.server2.check_new_mail", true],
+    ["extensions.unibird.mapping", JSON.stringify({ accountId: "gone", enabled: true, rules: [], guard, reconfirm: false })]] });
+  assert.equal(f.prefs.get("mail.server.server2.login_at_startup"), true, "another account's start-up check was switched off");
+  assert.equal(f.prefs.get("mail.server.server2.check_new_mail"), true);
+  const stored = JSON.parse(f.prefs.get("extensions.unibird.mapping"));
+  assert.deepEqual(Object.keys(stored.guard).sort(), ["mail.server.server1.check_new_mail", "mail.server.server1.login_at_startup"]);
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server2.login_at_startup"), true, "disabling wrote the removed account's values");
+  assert.equal(f.prefs.get("mail.server.server2.check_new_mail"), true);
+});
+test("a changed outgoing server announced only by the list of outgoing servers is blocked at once", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.account.identities[0].smtp = { hostname: "mail.test", port: 2600, socketType: 2 };
+  f.changed("mail.smtpservers");
+  assert.equal(await direct(f, 2600), false, "the new outgoing server went direct");
+});
+test("an identity with another address neither lacks an outgoing server nor sends direct in the account's state", async () => {
+  // The university identity has its own outgoing server; the other one has none.
+  const f = fixture({ initial: [["mail.smtp.defaultserver", "none"]] });
+  f.account.identities[0].smtp = { hostname: "mail.test", port: 587, socketType: 2 };
+  f.account.identities.push({ key: "id3", email: "me@private.test" });
+  await f.api.choose("account1", true);
+  assert.equal((await f.api.candidates())[0].error, null, "a missing outgoing server of another address counted");
+  assert.equal((await f.api.inspect()).valid, true);
+  // Another address sending through a server off the list is not named as a direct university identity.
+  const g = fixture();
+  g.account.identities.push({ key: "id3", email: "me@private.test", smtp: { hostname: "smtp.example.com", port: 587, socketType: 2 } });
+  assert.deepEqual(plain((await g.api.candidates())[0].identities.map(identity => identity.direct)), [false, false]);
+});
+test("at start-up the guard of the confirmed account is switched on again, whatever set it meanwhile", async () => {
+  const guard = { "mail.server.server1.login_at_startup": true, "mail.server.server1.check_new_mail": true };
+  const mapping = { accountId: "account1", enabled: true, rules: [{ host: "mail.test", port: 993, tls: true }, { host: "mail.test", port: 587, tls: false }], guard, reconfirm: false };
+  const f = fixture({ initial: [["mail.server.server1.check_new_mail", true], ["extensions.unibird.mapping", JSON.stringify(mapping)]] });
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false);
+  assert.equal(f.prefs.get("mail.server.server1.check_new_mail"), false);
+});
+test("a mapping stored before the reconfirm field keeps its account, its off and its guard", async () => {
+  const guard = { "mail.server.server1.login_at_startup": true, "mail.server.server1.check_new_mail": null };
+  const f = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: false, rules: [], guard: {} })]] });
+  assert.deepEqual(plain([(await f.api.inspect()).mapping.accountId, (await f.api.inspect()).mapping.enabled]), ["account1", false]);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, "an account switched off was blocked after the update");
+  const g = fixture({ initial: [["mail.server.server1.login_at_startup", false], ["extensions.unibird.mapping",
+    JSON.stringify({ accountId: "account1", enabled: true, rules: [{ host: "mail.test", port: 993, tls: true }, { host: "mail.test", port: 587, tls: false }], guard })]] });
+  assert.equal((await g.api.inspect()).valid, true);
+  assert.deepEqual(plain(stored(g).guard), guard);
+});
+test("a server that stops being a university account gets its start-up values back", async () => {
+  const f = fixture();
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false);
+  f.account.identities[0].email = "test@private.test";
+  f.changed("mail.identity.id1.useremail");
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, "the switched-off start-up check was not given back");
+  assert.equal(f.prefs.has("mail.server.server1.check_new_mail"), false);
+  assert.deepEqual(plain(stored(f).guard), {});
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true);
+});
+test("confirming again is offered only where it can work: not for an account with an error or switched off", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.incoming.hostName = "changed.test";
+  f.changed("mail.server.server1.hostname");
+  assert.deepEqual(plain((await f.api.candidates()).map(item => [item.error, item.reconfirm])), [["host_outside", false]]);
+  const g = fixture();
+  await g.api.choose("account1", false);
+  g.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2525, socketType: 2 } });
+  g.changed("mail.account.account1.identities");
+  assert.equal(stored(g).reconfirm, true);
+  assert.equal((await g.api.candidates())[0].reconfirm, false);
+});
+test("at start-up a guard entry of a server no longer found is dropped without writing: the key may be another account's", async () => {
+  // Removed while the add-on was off; server2 now belongs to another account that set its own false.
+  const guard = { "mail.server.server2.login_at_startup": true, "mail.server.server2.check_new_mail": true };
+  const f = fixture({ initial: [["mail.server.server2.login_at_startup", false], ["mail.server.server2.check_new_mail", false],
+    ["extensions.unibird.mapping", JSON.stringify({ accountId: "gone", enabled: true, rules: [], guard, reconfirm: false })]] });
+  assert.equal(f.prefs.get("mail.server.server2.login_at_startup"), false, "another account's own value was overwritten");
+  assert.equal(f.prefs.get("mail.server.server2.check_new_mail"), false);
+  assert.equal(Object.keys(stored(f).guard).some(name => name.includes("server2")), false);
+});
+test("an endpoint added while the tunnel is up is blocked at once and its connections closed", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const up = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await up, true);
+  let closed = 0;
+  f.incoming.closeCachedConnections = () => { closed++; };
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2525, socketType: 2 } });
+  f.changed("mail.account.account1.identities");
+  const route = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(route.port, 43210, "the tunnel stayed in use for an account that needs confirming again");
+  assert.ok(closed > 0, "open connections were not closed");
+  // A stored reconfirm blocks as well, also when nothing else changed.
+  const g = restarted(f);
+  g.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2525, socketType: 2 } });
+  assert.equal(await g.api.setPort(1080), false);
+});
+test("a removed endpoint stays covered until confirming again, without asking for it", async () => {
+  const f = fixture();
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2525, socketType: 2 } });
+  await f.api.choose("account1", true);
+  f.account.identities.pop();
+  f.changed("mail.account.account1.identities");
+  assert.equal(stored(f).reconfirm, false);
+  assert.ok(stored(f).rules.some(rule => rule.port === 2525), "the removed endpoint lost its rule");
+  assert.equal(await direct(f, 2525), false);
+});
+test("a loaded server also checks the confirmed account", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.incoming.port = 1993;
+  f.serverLoaded(f.incoming);
+  assert.equal(stored(f).reconfirm, true);
+});
+for (const name of ["mail.server.server1.port", "mail.server.server1.socketType", "mail.smtpserver.smtp1.try_ssl", "mail.account.account1.server"]) {
+  test(`a change announced by ${name} is checked at once`, async () => {
+    const f = fixture();
+    await f.api.choose("account1", true);
+    f.incoming.socketType = 2;
+    f.changed(name);
+    assert.equal(stored(f).reconfirm, true);
+  });
+}
+test("guard entries of server10 are not taken for server1", async () => {
+  // account10 was a candidate and is no university account any more; server1 still is one.
+  const guard = { "mail.server.server10.login_at_startup": true };
+  const f = fixture({ before: ({ accounts }) => {
+    accounts.push({ key: "account10", incomingServer: { key: "server10", type: "imap", hostName: "private.test", username: "x", closeCachedConnections() {} },
+      identities: [{ key: "id10", email: "x@private.test" }] });
+  }, initial: [["mail.server.server10.login_at_startup", false],
+    ["extensions.unibird.mapping", JSON.stringify({ accountId: null, enabled: true, rules: [], guard, servers: { server10: "account10" }, reconfirm: false })]] });
+  assert.equal(Object.hasOwn(stored(f).guard, "mail.server.server10.login_at_startup"), false);
+  assert.equal(f.prefs.get("mail.server.server10.login_at_startup"), true, "server10 was kept as server1 and not given back");
+});
+test("a stored mapping whose accounts are not names counts as none", async () => {
+  const f = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, guard: {}, reconfirm: false,
+    servers: { server1: 1 }, rules: [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }] })]] });
+  assert.equal(stored(f).accountId, null);
+});
+test("a greeting is the word OK or PREAUTH, not a longer one", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const okay = f.api.setPort(1080);
+  f.pendingProbes.shift()("* OKAY ready\r\n");
+  assert.equal(await okay, false);
+});
+test("rules stored without the full connection security get it at the next check, so a later change is seen", async () => {
+  const rules = [{ host: "mail.test", port: 993, tls: true }, { host: "mail.test", port: 587, tls: false }];
+  const f = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, rules, guard: {}, reconfirm: false })]] });
+  assert.equal((await f.api.inspect()).valid, true);
+  assert.deepEqual(plain(stored(f).rules.map(rule => rule.socket)), [3, 2]);
+  f.account.identities[0].smtp = { hostname: "mail.test", port: 587, socketType: 0 };
+  f.changed("mail.smtpserver.smtp1.try_ssl");
+  assert.equal((await f.api.inspect()).valid, false, "STARTTLS to none passed for a rule stored without it");
+});
+// The guard is written back only to the server it was taken from: same type, user and host.
+const owned = { "mail.server.server1.login_at_startup": true, "mail.server.server1.check_new_mail": null };
+test("a candidate that stopped being a university account while Thunderbird was closed gets its values back", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; },
+    initial: [["mail.server.server1.login_at_startup", false], ["mail.server.server1.check_new_mail", false],
+      ["extensions.unibird.mapping", JSON.stringify({ accountId: null, enabled: true, rules: [], guard: owned,
+        servers: { server1: "account1" }, reconfirm: false })]] });
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, "its start-up check stayed off for good");
+  assert.equal(f.prefs.has("mail.server.server1.check_new_mail"), false);
+});
+test("the guard is not written to another account that holds the server key now", async () => {
+  // account9, guarded, was removed while Thunderbird was closed; account1 got its server key after a restart.
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; },
+    initial: [["mail.server.server1.login_at_startup", false],
+      ["extensions.unibird.mapping", JSON.stringify({ accountId: null, enabled: true, rules: [], guard: owned,
+        servers: { server1: "account9" }, reconfirm: false })]] });
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false, "another account's own value was overwritten");
+});
+// The guarded account edited in place: its values come back at every end.
+const ends = {
+  "off": async f => { await f.api.choose("account1", false); },
+  "disable": async f => { f.extension.onShutdown(false); },
+  "remove": async f => { f.addons().onUninstalling({ id: "unibird@mschabhuettl.github.io" }); f.extension.onShutdown(false); },
+  "confirm again": async f => { await f.api.choose("account1", true); f.extension.onShutdown(false); },
+};
+const edits = {
+  "user name": f => { f.incoming.username = "corrected"; },
+  "server name": f => { f.incoming.hostName = "elsewhere.test"; f.changed("mail.server.server1.hostname"); },
+};
+for (const confirmed of [true, false]) {
+  for (const [edit, change] of Object.entries(edits)) {
+    for (const [end, finish] of Object.entries(ends)) {
+      // An account off the university list cannot be confirmed, nor chosen unless it is the confirmed one.
+      if (edit === "server name" && (end === "confirm again" || (end === "off" && !confirmed))) continue;
+      test(`${confirmed ? "the confirmed account" : "a candidate"} with its ${edit} changed gets its values back: ${end}`, async () => {
+        const f = fixture({ initial: [["mail.server.server1.login_at_startup", true], ["mail.server.server1.check_new_mail", true]] });
+        if (confirmed) await f.api.choose("account1", true);
+        assert.equal(f.prefs.get("mail.server.server1.check_new_mail"), false);
+        change(f);
+        await finish(f);
+        assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, "the start-up check stayed off");
+        assert.equal(f.prefs.get("mail.server.server1.check_new_mail"), true, "the periodic check stayed off");
+      });
+    }
+  }
+}
+test("an identity added to the confirmed account is seen also when its pref is written before the account holds it", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  // Thunderbird's order: the identities pref first, the identity in memory right after.
+  f.changed("mail.account.account1.identities");
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 587, socketType: 0 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stored(f).reconfirm, true, "the added endpoint was missed until the next check");
+});
+test("a check left from a pref change does not run after shutdown", async () => {
+  const f = fixture();
+  f.changed("mail.account.account1.identities");
+  f.addons().onUninstalling({ id: "unibird@mschabhuettl.github.io" });
+  f.extension.onShutdown(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.prefs.has("extensions.unibird.mapping"), false, "the mapping was written again after the removal");
+});
+test("the probe uses implicit TLS only for an SSL/TLS server, not for STARTTLS", async () => {
+  for (const [socketType, types] of [[3, ["ssl"]], [2, []]]) {
+    const f = fixture();
+    f.incoming.socketType = socketType;
+    await f.api.choose("account1", true);
+    const up = f.api.setPort(1080);
+    f.pendingProbes.shift()();
+    await up;
+    assert.deepEqual(plain(f.transports.at(-1)), types);
+  }
+});
+test("a rule stored without the full setting differs from an endpoint with another implicit TLS, and takes the exact setting", async () => {
+  const old = (rules, before = null) => fixture({ before, initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, rules, guard: {}, reconfirm: false })]] });
+  const f = old([{ host: "mail.test", port: 993, tls: true }, { host: "mail.test", port: 587, tls: true }]);
+  assert.equal((await f.api.inspect()).valid, false, "a rule without the full setting matched another implicit TLS");
+  // Updated while the outgoing server had no connection security: the rule takes exactly that.
+  const g = old([{ host: "mail.test", port: 993, tls: true }, { host: "mail.test", port: 587, tls: false }],
+    ({ account }) => { account.identities[0].smtp = { hostname: "mail.test", port: 587, socketType: 0 }; });
+  assert.equal((await g.api.inspect()).valid, true);
+  assert.deepEqual(plain(stored(g).rules.map(rule => rule.socket)), [3, 0]);
+});
+test("confirming again is asked only of the confirmed account, not of another candidate", async () => {
+  const f = fixture();
+  const server3 = { ...f.incoming, key: "server3", closeCachedConnections() {} };
+  f.accounts.push({ key: "account3", incomingServer: server3, identities: [{ key: "id4", email: "other@edu.uni-graz.at" }] });
+  await f.api.choose("account1", true);
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2525, socketType: 2 } });
+  f.changed("mail.account.account1.identities");
+  assert.deepEqual(plain((await f.api.candidates()).map(item => [item.id, item.reconfirm])), [["account1", true], ["account3", false]]);
+});
+test("an added endpoint keeps the removed ones covered; confirming again covers exactly the current ones", async () => {
+  const f = fixture();
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2525, socketType: 2 } });
+  await f.api.choose("account1", true);
+  f.account.identities.pop();
+  f.changed("mail.account.account1.identities");
+  f.account.identities.push({ key: "id4", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+  f.changed("mail.account.account1.identities");
+  assert.deepEqual(plain(stored(f).rules.map(rule => rule.port)), [993, 587, 2525, 2600]);
+  await f.api.choose("account1", true);
+  assert.deepEqual(plain(stored(f).rules.map(rule => rule.port)), [993, 587, 2600], "confirming again kept a removed endpoint");
+});
+test("at start-up the confirmed account is checked before anything asks, so a changed endpoint is blocked at once", async () => {
+  const mapping = { accountId: "account1", enabled: true, guard: {}, reconfirm: false,
+    rules: [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }] };
+  const f = fixture({ before: ({ account }) => { account.identities[0].smtp = { hostname: "mail.test", port: 2525, socketType: 2 }; },
+    initial: [["extensions.unibird.mapping", JSON.stringify(mapping)]] });
+  assert.equal(stored(f).reconfirm, true);
+  assert.equal(await direct(f, 2525), false);
+});
+test("an account that gets an error while connected leaves the tunnel at once", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const up = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await up, true);
+  f.account.identities[0].smtp = null;
+  f.prefs.set("mail.smtp.defaultserver", "none");
+  f.changed("mail.smtp.defaultserver");
+  assert.equal((await f.api.candidates())[0].error, "smtp_missing");
+  const route = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  assert.notEqual(route.port, 1080, "the account kept the tunnel after it got an error");
+});
+test("a guard stored before the servers were recorded is still written back when switching off", async () => {
+  const f = fixture({ initial: [["mail.server.server1.login_at_startup", false], ["mail.server.server1.check_new_mail", false],
+    ["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, reconfirm: false, guard: owned,
+      rules: [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }] })]] });
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, "the account's start-up check stayed off");
+  assert.equal(f.prefs.has("mail.server.server1.check_new_mail"), false);
+});
+test("another university account under a guarded server key gets its own values guarded", async () => {
+  const f = fixture({ initial: [["mail.server.server1.check_new_mail", true],
+    ["extensions.unibird.mapping", JSON.stringify({ accountId: null, enabled: true, rules: [], guard: owned,
+      servers: { server1: "account9" }, reconfirm: false })]] });
+  assert.equal(f.prefs.get("mail.server.server1.check_new_mail"), false);
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.check_new_mail"), true, "the new account's own value was not kept");
+});
+test("a candidate's guard entry kept through further checks still knows its account", async () => {
+  const f = fixture({ initial: [["mail.server.server1.login_at_startup", true]] });
+  f.changed("mail.server.server1.port");
+  assert.equal(stored(f).servers.server1, "account1");
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, "a kept entry lost its account");
+});
+test("an account that becomes a university account through an added identity is blocked, also when the pref comes first", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  assert.equal(await direct(f, 993), true);
+  f.changed("mail.account.account1.identities");
+  f.account.identities.push({ key: "id3", email: "new@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 587, socketType: 2 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await direct(f, 993), false, "the new university account stayed direct");
+});
+test("a connection between Thunderbird's pref write and the check after it is blocked by the filter itself", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  // The identities pref first, the identity in memory after, a connection before the check right after.
+  f.changed("mail.account.account1.identities");
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+  assert.equal(await direct(f, 2600), false, "the new endpoint went direct");
+  assert.equal(stored(f).reconfirm, true);
+  // An account becoming a university account in the same window.
+  const g = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  g.changed("mail.account.account1.identities");
+  g.account.identities.push({ key: "id3", email: "new@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 587, socketType: 2 } });
+  assert.equal(await direct(g, 993), false, "the new university account went direct");
+});
+test("the filter runs a pending check once per decision, also when the check itself reports changes, and none when nothing is pending", async () => {
+  const f = fixture();
+  // One check, as the observer runs it, lists the accounts this often.
+  let before = f.reads.count;
+  await direct(f, 993);
+  assert.equal(f.reads.count, before, "a check ran with nothing pending");
+  f.changed("mail.account.account1.identities");
+  before = f.reads.count;
+  f.changed("mail.account.account1.identities");
+  const check = f.reads.count - before;
+  // Once the queued check ran, nothing is pending: decisions check no more.
+  await direct(f, 993);
+  await new Promise(resolve => setImmediate(resolve));
+  before = f.reads.count;
+  await direct(f, 993);
+  assert.equal(f.reads.count, before, "the filter ran a check with nothing pending");
+  for (let i = 0; i < 1000; i++) f.changed("mail.account.account1.identities");
+  // Every listing during a check reports another change, as a pref the check writes would.
+  let inside = false;
+  f.reads.hook = () => { if (inside) return; inside = true; f.changed("mail.account.account1.identities"); inside = false; };
+  for (let call = 0; call < 3; call++) {
+    inside = true;
+    before = f.reads.count;
+    inside = false;
+    await direct(f, 993);
+    // The filter's own check, and the observer's for each change it reports.
+    assert.ok(f.reads.count - before <= check * (check + 1), `decision ${call} checked ${(f.reads.count - before) / check} times`);
+  }
+  f.reads.hook = null;
+  await new Promise(resolve => setImmediate(resolve));
+  before = f.reads.count;
+  await direct(f, 993);
+  await direct(f, 587);
+  assert.equal(f.reads.count, before, "a check ran after the pending one was done");
+});
+test("a pending check that fails blocks university hosts and leaves others", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  f.changed("mail.account.account1.identities");
+  f.reads.hook = () => { throw new Error("broken"); };
+  assert.equal(await direct(f, 993), false);
+  const other = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "other.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(other, null);
+  // Working again, the check still pending runs at the next decision.
+  f.reads.hook = null;
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  assert.equal(await direct(f, 993), false);
+  assert.equal(stored(f).rules.length > 0, true);
+});
+test("after shutdown a pending check does not run", async () => {
+  const f = fixture();
+  const filter = f.filter();
+  f.changed("mail.account.account1.identities");
+  f.addons().onUninstalling({ id: "unibird@mschabhuettl.github.io" });
+  f.extension.onShutdown(false);
+  const before = f.reads.count;
+  await new Promise(resolve => filter.applyFilter({ URI: { asciiHost: "mail.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.reads.count, before);
+  assert.equal(f.prefs.has("extensions.unibird.mapping"), false);
+});
+test("a candidate's guard recorded with type, user and host is taken over for the account holding that server", async () => {
+  const f = fixture({ initial: [["mail.server.server1.login_at_startup", false], ["mail.server.server1.check_new_mail", false],
+    ["extensions.unibird.mapping", JSON.stringify({ accountId: null, enabled: true, rules: [], guard: owned,
+      servers: { server1: "imap://fixture@mail.test" }, reconfirm: false })]] });
+  assert.equal(stored(f).servers.server1, "account1");
+  f.extension.onShutdown(false);
+  assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, "the start-up check stayed off");
+  // Another user under the key: not taken over.
+  const g = fixture({ initial: [["mail.server.server1.login_at_startup", false],
+    ["extensions.unibird.mapping", JSON.stringify({ accountId: null, enabled: true, rules: [], guard: owned,
+      servers: { server1: "imap://someone@mail.test" }, reconfirm: false })]] });
+  g.extension.onShutdown(false);
+  assert.equal(g.prefs.get("mail.server.server1.login_at_startup"), false);
+});
+test("a check that fails outside the filter leaves the check pending, so a new endpoint is still blocked", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  // The observer's and the queued check fail (an unwritable prefs.js), then it works again.
+  f.reads.hook = () => { throw new Error("broken"); };
+  f.account.identities.push({ key: "id3", email: "new@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 587, socketType: 2 } });
+  try { f.changed("mail.account.account1.identities"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  await new Promise(resolve => setImmediate(resolve));
+  f.reads.hook = null;
+  assert.equal(await direct(f, 993), false, "the new university account went direct after a failed check");
+});
+test("connections are closed before the candidates' mapping is stored", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  const order = [];
+  f.incoming.closeCachedConnections = () => order.push("close");
+  const saving = f.prefs.set.bind(f.prefs);
+  f.prefs.set = (name, value) => { if (name === "extensions.unibird.mapping") order.push("save"); return saving(name, value); };
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  f.changed("mail.identity.id1.useremail");
+  assert.deepEqual(order.slice(0, 2), ["close", "save"]);
+});
+test("a change of a server's type is watched", async () => {
+  const f = fixture({ before: ({ incoming }) => { incoming.type = "pop3"; } });
+  assert.equal(await direct(f, 993), true);
+  f.incoming.type = "imap";
+  f.changed("mail.server.server1.type");
+  assert.equal(await direct(f, 993), false, "the account that became an IMAP account stayed direct");
+});
+test("one queued check at a time; a change reported during the filter's check is not lost", async () => {
+  const f = fixture();
+  const before = f.reads.dispatched;
+  for (let i = 0; i < 1000; i++) f.changed("mail.account.account1.identities");
+  assert.equal(f.reads.dispatched - before, 1, "every change queued its own check");
+  // During the filter's check another change is reported: the next decision checks again.
+  let once = true;
+  f.reads.hook = () => { if (once) { once = false; f.changed("mail.account.account1.identities"); } };
+  await direct(f, 993);
+  f.reads.hook = null;
+  const count = f.reads.count;
+  await direct(f, 993);
+  assert.ok(f.reads.count > count, "a change reported during the check was lost");
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("the queued check runs even when the filter used the pending check before Thunderbird held the change", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.changed("mail.account.account1.identities");
+  // Any channel decided before the identity is held uses the pending check on the old state.
+  await direct(f, 443);
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await direct(f, 2600), false, "the new endpoint went direct after the queued check was skipped");
+});
+test("a check that cannot be queued still runs at once, and the next change queues again", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  f.reads.dispatchFails = true;
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  f.changed("mail.identity.id1.useremail");
+  assert.equal(await direct(f, 993), false);
+  f.reads.dispatchFails = false;
+  const before = f.reads.dispatched;
+  f.changed("mail.identity.id1.useremail");
+  assert.equal(f.reads.dispatched - before, 1, "no check was queued again after a failed one");
+  await new Promise(resolve => setImmediate(resolve));
+});
+// A read that fails inside a check: the check is not done, university hosts stay blocked.
+const failing = () => { throw new Error("NS_ERROR_FAILURE"); };
+test("a failing read of an identity during the candidates' check keeps university hosts blocked", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  f.account.identities.push({ key: "id3", get email() { return failing(); }, smtp: { hostname: "mail.test", port: 587, socketType: 2 } });
+  f.changed("mail.account.account1.identities");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await direct(f, 993), false, "a university host went direct while its check failed");
+});
+test("a failing read of the confirmed account's new endpoint keeps university hosts blocked", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { get hostname() { return failing(); }, port: 2600, socketType: 2 } });
+  f.changed("mail.account.account1.identities");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await direct(f, 2600), false, "the new endpoint went direct while its check failed");
+});
+test("a failing outgoing server lookup is no missing outgoing server", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  f.account.identities.push({ key: "id3", email: "new@edu.uni-graz.at", get smtp() { return failing(); } });
+  f.changed("mail.account.account1.identities");
+  await new Promise(resolve => setImmediate(resolve));
+  // Its outgoing server is unknown: any port of the university host stays blocked.
+  assert.equal(await direct(f, 2700), false, "the outgoing server went direct while its lookup failed");
+});
+test("a server loaded while its check fails leaves the check pending", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  f.reads.hook = failing;
+  try { f.serverLoaded(f.incoming); } catch (_) { /* Thunderbird logs a throwing listener. */ }
+  assert.equal(await direct(f, 993), false);
+  f.reads.hook = null;
+  assert.equal(await direct(f, 993), false);
+});
+test("while a check is queued the filter checks before every decision", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.changed("mail.account.account1.identities");
+  // The first decision, on the old state, uses the pending check; then Thunderbird holds the change.
+  await direct(f, 443);
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+  assert.equal(await direct(f, 2600), false, "a second decision before the queued check let the new endpoint pass");
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("only the observer's own check fails and nothing can be queued: the filter checks before its decision", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  f.reads.dispatchFails = true;
+  let once = true;
+  f.reads.hook = () => { if (once) { once = false; failing(); } };
+  try { f.changed("mail.identity.id1.useremail"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  f.reads.hook = null;
+  f.reads.dispatchFails = false;
+  assert.equal(await direct(f, 993), false);
+});
+test("a change after a queued check ran queues again", async () => {
+  const f = fixture();
+  f.changed("mail.account.account1.identities");
+  await new Promise(resolve => setImmediate(resolve));
+  const before = f.reads.dispatched;
+  f.changed("mail.account.account1.identities");
+  assert.equal(f.reads.dispatched - before, 1);
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("the confirmed account's connections are closed before a gained endpoint is stored", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const order = [];
+  f.incoming.closeCachedConnections = () => order.push("close");
+  const saving = f.prefs.set.bind(f.prefs);
+  f.prefs.set = (name, value) => { if (name === "extensions.unibird.mapping") order.push("save"); return saving(name, value); };
+  f.account.identities.push({ key: "id3", email: "alias@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 2600, socketType: 2 } });
+  f.changed("mail.account.account1.identities");
+  assert.deepEqual(order.slice(0, 2), ["close", "save"]);
+  await new Promise(resolve => setImmediate(resolve));
+});

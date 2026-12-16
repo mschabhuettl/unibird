@@ -1,0 +1,248 @@
+{
+  "description": {
+    "message": "Add-on for the student mailbox of the University of Graz. UniBird does not come from the University of Graz."
+  },
+  "account_missing": {
+    "message": "Account missing"
+  },
+  "reconfirm": {
+    "message": "Confirm the account again (settings)"
+  },
+  "reconfirm_hint": {
+    "message": "new mail server, please confirm again"
+  },
+  "settings_wait": {
+    "message": "Waiting until the settings are saved"
+  },
+  "helper_missing": {
+    "message": "Helper missing"
+  },
+  "account_problem": {
+    "message": "settings changed, can only be switched off"
+  },
+  "outside_tunnel": {
+    "message": "sends without the tunnel via"
+  },
+  "in_use": {
+    "message": "In use by another Thunderbird profile"
+  },
+  "disconnected": {
+    "message": "Disconnected"
+  },
+  "signing_in": {
+    "message": "Signing in"
+  },
+  "connected": {
+    "message": "Connected"
+  },
+  "expired": {
+    "message": "Session expired"
+  },
+  "error": {
+    "message": "Error"
+  },
+  "disabled": {
+    "message": "Disabled for this account"
+  },
+  "connect": {
+    "message": "Connect"
+  },
+  "disconnect": {
+    "message": "Disconnect"
+  },
+  "sign_again": {
+    "message": "Sign in again"
+  },
+  "webmail": {
+    "message": "Open webmail"
+  },
+  "options": {
+    "message": "Settings"
+  },
+  "refresh": {
+    "message": "Check again"
+  },
+  "guide": {
+    "message": "Set up university account"
+  },
+  "last_check": {
+    "message": "Last check:"
+  },
+  "never": {
+    "message": "not checked yet"
+  },
+  "session_until": {
+    "message": "Session until"
+  },
+  "session_unknown": {
+    "message": "The helper did not report an expiry time."
+  },
+  "no_selection": {
+    "message": "No account confirmed yet."
+  },
+  "independent": {
+    "message": "Independent project. Not provided by the University of Graz."
+  },
+  "choose_account": {
+    "message": "Choose an account"
+  },
+  "use_account": {
+    "message": "Use this account"
+  },
+  "enabled": {
+    "message": "Enable UniBird for this account"
+  },
+  "empty": {
+    "message": "No matching IMAP account found. Set up your university account in Thunderbird first."
+  },
+  "account_label": {
+    "message": "University account"
+  },
+  "saved": {
+    "message": "Setting saved."
+  },
+  "scope": {
+    "message": "UniBird protects the mail ports of the chosen server names. Other accounts using the same servers and ports also use the tunnel."
+  },
+  "off_warning": {
+    "message": "Turning UniBird off here or disabling the extension allows Thunderbird to connect directly again."
+  },
+  "startup_guard": {
+    "message": "UniBird checks mail every five minutes. Thunderbird’s automatic checks for this account are disabled as a startup safeguard."
+  },
+  "manual_login": {
+    "message": "By default you sign in yourself on the university page. UniBird neither reads nor stores the password or the one-time code."
+  },
+  "helper_help": {
+    "message": "The Linux helper requires openconnect and ocproxy (or tunsocks). Installation instructions are included in the helper package."
+  },
+  "session_ended": {
+    "message": "The university connection has ended. Sign in again when you want to use university mail."
+  },
+  "blocked": {
+    "message": "The university connection is unavailable; your message stays open with its text and attachments."
+  },
+  "gateway_error": {
+    "message": "Sign-in could not be completed. Please try again."
+  },
+  "login_cancelled": {
+    "message": "Sign-in was cancelled."
+  },
+  "login_timeout": {
+    "message": "Sign-in took too long. Please try again."
+  },
+  "tunnel_error": {
+    "message": "The mail server could not be reached through the tunnel. Please check the connection again."
+  },
+  "setup_error": {
+    "message": "The account settings could not be verified. Please select your account again."
+  },
+  "stop_error": {
+    "message": "The helper could not stop the tunnel yet. University mail stays blocked; please disconnect again."
+  },
+  "unsafe_directory": {
+    "message": "The helper's directory can be written by others. Run the installer again; it names the directory."
+  },
+  "port_taken": {
+    "message": "Another program took the tunnel's port before the tunnel could use it. Connect again; if it happens again, a program on this computer is listening in."
+  },
+  "status_error": {
+    "message": "The helper is not responding. University mail stays blocked until a successful check."
+  },
+  "rescan": {
+    "message": "Search again"
+  },
+  "auto_title": {
+    "message": "Sign in automatically"
+  },
+  "auto_warning": {
+    "message": "Warning: with this setting the password and the second factor live on the same device. Anyone who can use this Thunderbird profile (and, with 2FAuth, your access there) signs in as you without another step. Two-factor sign-in then no longer protects you against a taken-over computer. Recommended: a Primary Password in Thunderbird (Settings, Privacy & Security). Leave it off unless you want exactly that."
+  },
+  "auto_enable": {
+    "message": "Sign in automatically (password from Thunderbird, one-time code from 2FAuth or computed in the add-on)"
+  },
+  "twofa_base": {
+    "message": "Address of your 2FAuth server (https)"
+  },
+  "twofa_token": {
+    "message": "Personal access token for 2FAuth (kept in the password store; leave empty to keep the stored one)"
+  },
+  "twofa_id": {
+    "message": "Number of the entry in 2FAuth"
+  },
+  "trust_label": {
+    "message": "Answer the question “Trust this device?” with"
+  },
+  "trust_no": {
+    "message": "No"
+  },
+  "trust_yes": {
+    "message": "Yes"
+  },
+  "auto_save": {
+    "message": "Save automatic sign-in"
+  },
+  "auto_token_long": {
+    "message": "The access token is longer than 4096 characters. Please check that it was copied completely and only once."
+  },
+  "auto_invalid": {
+    "message": "Please enter an https address, the access token and the number of the entry."
+  },
+  "auto_permission": {
+    "message": "Without access to your 2FAuth server automatic sign-in stays off."
+  },
+  "auto_login_refused": {
+    "message": "The university page refused the sign-in. Please sign in yourself in the open window."
+  },
+  "auto_no_password": {
+    "message": "Thunderbird has no saved password for this account. Please sign in yourself in the open window."
+  },
+  "auto_code_refused": {
+    "message": "The one-time code was refused twice. Please sign in yourself in the open window."
+  },
+  "auto_page_changed": {
+    "message": "The sign-in page does not look as expected. UniBird fills in nothing; please sign in yourself in the open window."
+  },
+  "auto_code": {
+    "message": "No one-time code was available. Please sign in yourself in the open window."
+  },
+  "auto_stopped": {
+    "message": "Automatic sign-in stopped. Please sign in yourself in the open window."
+  },
+  "lang": {
+    "message": "en"
+  },
+  "auto_consent_label": {
+    "message": "I understand that the password and the second factor then live on this device."
+  },
+  "auto_consent": {
+    "message": "Please confirm when switching on that you understood the warning."
+  },
+  "otp_source": {
+    "message": "Source of the one-time code"
+  },
+  "otp_source_twofa": {
+    "message": "2FAuth server"
+  },
+  "otp_source_local": {
+    "message": "Compute in the add-on"
+  },
+  "otp_secret": {
+    "message": "Secret for the one-time code (Base32 or otpauth:// address; stored in the password store and not shown again)"
+  },
+  "otp_stored": {
+    "message": "Secret stored. To replace it, enter a new one and save."
+  },
+  "otp_missing": {
+    "message": "No secret stored."
+  },
+  "otp_delete": {
+    "message": "Delete secret"
+  },
+  "otp_invalid": {
+    "message": "The secret is invalid. Expected is Base32 or an otpauth://totp/ address with 6 or 8 digits and SHA1, SHA256 or SHA512."
+  },
+  "auto_code_refused_clock": {
+    "message": "The computed one-time code was refused twice. Check this computer's clock (automatic time) and the stored secret. Please sign in yourself in the open window."
+  }
+}

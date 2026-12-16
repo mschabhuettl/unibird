@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: MPL-2.0
+const t = key => browser.i18n.getMessage(key);
+let state = { key: "account_missing", checked: null, expires: null, error: null };
+let selected = null;
+let enabled = true;
+let wantConnection = false;
+let stopPending = false;
+let loginWindow = null;
+let connecting = false;
+let connectTask = null;
+let loginAbort = null;
+let generation = 0;
+let refreshTask = null;
+let expiredNotified = false;
+// The first status check after a start: a tunnel that ended while Thunderbird was closed is
+// no session that just ended; it is shown as disconnected, without a notice or a sign-in.
+let firstCheck = true;
+const IDLE_CHECK = 60000;
+// Ends the automatic part of the running sign-in when its settings change.
+let settingsAbort = null;
+// Saves of the options pages run one at a time, and a sign-in reads its settings only between
+// them. The lock is held by a page's port: it ends when the page gives it back or closes, never
+// after a time, so a save waiting for the Primary Password keeps it to its end.
+let settingsLock = null;
+async function lockSettings() {
+  while (settingsLock) await settingsLock.done;
+  let release;
+  const done = new Promise(resolve => { release = resolve; });
+  const key = {};
+  settingsLock = { key, done, release };
+  return key;
+}
+function unlockSettings(key) {
+  if (!key || settingsLock?.key !== key) return;
+  settingsLock.release();
+  settingsLock = null;
+}
+browser.runtime.onConnect.addListener(port => {
+  if (port.name !== "settings") return;
+  const held = new Map();
+  let gone = false;
+  port.onMessage.addListener(async message => {
+    if (Number.isInteger(message?.lock)) {
+      const key = await lockSettings();
+      if (gone) { unlockSettings(key); return; }
+      held.set(message.lock, key);
+      port.postMessage({ locked: message.lock });
+    } else if (Number.isInteger(message?.unlock)) {
+      unlockSettings(held.get(message.unlock));
+      held.delete(message.unlock);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    gone = true;
+    for (const key of held.values()) unlockSettings(key);
+    held.clear();
+  });
+});
+// Automatic renewals since the user last acted or since a session that held.
+let autoRenewals = 0;
+let connectedSince = null;
+const HELD_SESSION = 30 * 60 * 1000;
+function markConnected() { connectedSince ??= Date.now(); }
+// The helper's status (process alive, its own proxy listening) is the regular check every
+// 10 s while a connection is wanted: local and cheap, and it bounds how long a foreign process
+// on a dead proxy's port goes unnoticed. Without a wanted connection it runs once a minute.
+// The mail server itself is probed at connecting, after an error and every 10 minutes:
+// about 144 unauthenticated TLS handshakes a day instead of 2880, while a broken route
+// still shows within the same span as the five-minute mail check.
+const PROBE_INTERVAL = 10 * 60 * 1000;
+let probed = { port: null, at: 0 };
+async function probeRoute(port) {
+  const reachable = await browser.unibird.setPort(port);
+  probed = reachable ? { port, at: Date.now() } : { port: null, at: 0 };
+  return reachable;
+}
+// A random key of this Thunderbird profile goes with every helper request: only the profile
+// that started the tunnel gets its port, keeps it alive or stops it. Another profile sees
+// the tunnel as in use and stays blocked.
+let owner = null;
+async function profileKey() {
+  if (owner) return owner;
+  const stored = (await browser.storage.local.get("owner")).owner;
+  if (typeof stored === "string" && /^[0-9a-f]{32}$/.test(stored)) owner = stored;
+  else {
+    owner = [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    await browser.storage.local.set({ owner });
+  }
+  return owner;
+}
+const native = async message => Promise.race([
+  browser.runtime.sendNativeMessage("at.unibird.vpn", { ...message, owner: await profileKey() }),
+  new Promise((_, reject) => setTimeout(() => reject(new Error("helper_missing")), 12000)),
+]);
+const inUse = () => ({ key: "in_use", checked: Date.now(), expires: null, error: null });
+
+async function account() {
+  return (await browser.unibird.candidates()).find(item => item.id === selected);
+}
+
+async function intent(value) {
+  wantConnection = value;
+  await browser.storage.local.set({ wantConnection });
+}
+
+async function stopTunnel() {
+  let response;
+  try {
+    response = await native({ action: "stop" });
+    // Another profile's tunnel is not ours to stop.
+    stopPending = response.running !== false && response.foreign !== true;
+  } catch (error) {
+    // Without an installed helper no tunnel of ours can be running.
+    stopPending = !/No such native application/.test(error.message);
+  }
+  // An unsafe directory is the cause to name, not a pending stop: the helper starts nothing
+  // there, and a tunnel no request reaches ends with its lease.
+  if (response?.error === "unsafe_directory") {
+    stopPending = false;
+    throw new Error("unsafe_directory");
+  }
+  return !stopPending;
+}
+
+async function disconnect() {
+  generation++;
+  loginAbort?.abort();
+  connecting = false;
+  connectedSince = null;
+  await intent(false);
+  await browser.unibird.setPort(0);
+  if (loginWindow !== null) await browser.windows.remove(loginWindow).catch(() => {});
+  let stopped;
+  try {
+    stopped = await stopTunnel();
+  } catch (error) {
+    state = { key: "error", checked: Date.now(), expires: null, error: error.message };
+    return;
+  }
+  state = { key: stopped ? "disconnected" : "error", checked: Date.now(), expires: null, error: stopped ? null : "stop_error" };
+}
+
+async function sessionEnded() {
+  await intent(false);
+  state = { key: "expired", checked: Date.now(), expires: null, error: null };
+  if (!expiredNotified) {
+    expiredNotified = true;
+    await browser.notifications.create("session-ended", { type: "basic", iconUrl: "icons/bird.svg", title: "UniBird", message: t("session_ended") }).catch(() => {});
+  }
+}
+
+async function helperStatus() {
+  if ((await browser.runtime.getPlatformInfo()).os !== "linux") throw new Error("helper_missing");
+  const response = await native({ action: "status" }).catch(error => {
+    throw /No such native application/.test(error.message) ? new Error("helper_missing") : error;
+  });
+  // The helper is there but could not answer this request; an unsafe directory stays until fixed.
+  if (response?.error === "unsafe_directory") throw new Error("unsafe_directory");
+  if (typeof response?.error === "string") throw new Error("status_error");
+  if (!Array.isArray(response.missing) || response.missing.length || typeof response.running !== "boolean") throw new Error("helper_missing");
+  // A starting tunnel runs but has no port yet: its proxy does not listen yet.
+  if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
+  return response;
+}
+
+async function refreshOnce() {
+  if (connecting) return state;
+  const version = generation;
+  state.checked = Date.now();
+  const candidate = await account();
+  const inspected = await browser.unibird.inspect();
+  if (!candidate || !inspected.valid) {
+    await browser.unibird.setPort(0);
+    // An account that gained a mail server is there, but blocked until it is confirmed again.
+    // Off only while the mapping holds this account switched off; else its mail is blocked.
+    const off = candidate && inspected.mapping?.accountId === selected && inspected.mapping.enabled === false;
+    state.key = candidate?.reconfirm ? "reconfirm" : off ? "disabled" : "account_missing";
+    return state;
+  }
+  if (!enabled) { state.key = "disabled"; return state; }
+  try {
+    if (stopPending) {
+      await browser.unibird.setPort(0);
+      if (!await stopTunnel()) { state.key = "error"; state.error = "stop_error"; return state; }
+    }
+    const response = await helperStatus();
+    if (version !== generation) return state;
+    if (response.foreign) {
+      await browser.unibird.setPort(0);
+      state = inUse();
+      return state;
+    }
+    const first = firstCheck;
+    firstCheck = false;
+    if (first && wantConnection && !response.running) {
+      await browser.unibird.setPort(0);
+      await intent(false);
+      state = { key: "disconnected", checked: Date.now(), expires: null, error: null };
+      return state;
+    }
+    if (!wantConnection) {
+      await browser.unibird.setPort(0);
+      if (response.running && !await stopTunnel()) { state.key = "error"; state.error = "stop_error"; return state; }
+      // A failed stop or status answer is over once the helper answers normally again.
+      if (state.error === "stop_error" || state.error === "status_error") { state.key = "disconnected"; state.error = null; }
+      if (state.key !== "expired" && state.key !== "error") state.key = "disconnected";
+      return state;
+    }
+    if (response.running && response.starting) {
+      await browser.unibird.setPort(0);
+      state = { key: "signing_in", checked: Date.now(), expires: null, error: null };
+    } else if (!response.running || (response.expires && response.expires <= Date.now())) {
+      await browser.unibird.setPort(0);
+      await sessionEnded();
+      if (response.running) await stopTunnel();
+      // Automatic sign-in renews an ended session; two renewals in a row without a
+      // session that held, or without the user acting, is the limit.
+      if (connectedSince !== null && Date.now() - connectedSince >= HELD_SESSION) autoRenewals = 0;
+      connectedSince = null;
+      // A disconnect by the user while this check ran wins over the renewal.
+      if (autoRenewals < 2 && (await AutoLogin.settings()).on && version === generation) {
+        autoRenewals++;
+        connect();
+      }
+    } else {
+      const fresh = state.key === "connected" && probed.port === response.port && Date.now() - probed.at < PROBE_INTERVAL;
+      const reachable = fresh || await probeRoute(response.port);
+      if (version !== generation) { await browser.unibird.setPort(0); return state; }
+      if (reachable) markConnected();
+      state = { key: reachable ? "connected" : "error", checked: Date.now(), expires: reachable ? response.expires : null,
+        error: reachable ? null : "tunnel_error" };
+    }
+  } catch (error) {
+    await browser.unibird.setPort(0);
+    const transient = error.message === "status_error" || (wantConnection && error.message !== "helper_missing");
+    state.key = transient || error.message === "unsafe_directory" ? "error" : "helper_missing";
+    state.error = error.message === "unsafe_directory" ? "unsafe_directory" : transient ? "status_error" : null;
+  }
+  return state;
+}
+
+function refresh() {
+  if (!refreshTask) refreshTask = refreshOnce().finally(() => { refreshTask = null; });
+  return refreshTask;
+}
+
+function connect() {
+  if (connectTask) {
+    if (connectTask.version === generation) return connectTask.promise;
+    const version = generation;
+    return connectTask.promise.then(() => { if (version === generation) return connect(); });
+  }
+  const task = { version: ++generation };
+  connectTask = task;
+  task.promise = connectOnce(task.version).finally(() => { if (connectTask === task) connectTask = null; });
+  return task.promise;
+}
+
+async function connectOnce(version) {
+  connecting = true;
+  loginAbort = new AbortController();
+  try {
+    // Let an older status probe finish before starting a fresh explicit attempt.
+    if (refreshTask) await refreshTask;
+    if (version !== generation || !enabled || !await account() || !(await browser.unibird.inspect()).valid) return;
+    const existing = await helperStatus();
+    if (version !== generation) return;
+    if (existing.foreign) {
+      await browser.unibird.setPort(0);
+      state = inUse();
+      return;
+    }
+    await intent(true);
+    stopPending = false;
+    expiredNotified = false;
+    if (existing.running && !existing.starting && (!existing.expires || existing.expires > Date.now()) && await probeRoute(existing.port)) {
+      if (version !== generation) return;
+      markConnected();
+      state = { key: "connected", checked: Date.now(), expires: existing.expires, error: null };
+      return;
+    }
+    if (version !== generation) return;
+    state = { key: "signing_in", checked: Date.now(), expires: null, error: null };
+    await browser.unibird.setPort(0);
+    // An own tunnel that is still starting is watched until it is ready or the helper gives it up.
+    if (!existing.starting) await signIn(version, existing);
+    if (version !== generation) return;
+    let errors = 0;
+    for (let attempt = 0; attempt < 35 && version === generation; attempt++) {
+      let response;
+      try {
+        response = await helperStatus();
+      } catch (error) {
+        // A single error answer passes; the next one ends the attempt.
+        if (error.message !== "status_error" || ++errors > 1) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (response.foreign) throw new Error("in_use");
+      if (!response.running) throw new Error(response.taken ? "port_taken" : "tunnel_error");
+      if (!response.starting && (!response.expires || response.expires > Date.now()) && await probeRoute(response.port)) {
+        if (version !== generation) { await browser.unibird.setPort(0); return; }
+        markConnected();
+        state = { key: "connected", checked: Date.now(), expires: response.expires, error: null };
+        await browser.unibird.checkMail();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    if (version === generation) throw new Error("tunnel_error");
+  } catch (error) {
+    if (version === generation) {
+      await intent(false);
+      await browser.unibird.setPort(0);
+      // Another profile started its tunnel meanwhile: ours never ran, theirs is not ours to stop.
+      if (error.message === "in_use") { state = inUse(); return; }
+      const unsafe = error.message === "unsafe_directory" || await stopTunnel().then(() => false, stopError => stopError.message === "unsafe_directory");
+      const known = ["login_cancelled", "login_timeout", "tunnel_error", "helper_missing", "unsafe_directory", "port_taken", "status_error"];
+      state = { key: error.message === "helper_missing" ? "helper_missing" : "error", checked: Date.now(), expires: null,
+        // An unsafe directory also fails the stop; it is the cause to name.
+        error: unsafe ? "unsafe_directory" : stopPending ? "stop_error" : error.message === "helper_missing" ? null :
+          known.includes(error.message) ? error.message : "gateway_error" };
+    }
+  } finally { if (version === generation) { connecting = false; loginAbort = null; } }
+}
+
+// Signs in and hands the session to the helper. The settings are bound to this attempt from
+// before they are read: a change while reading them reads them again.
+async function signIn(version, existing) {
+  if (existing.running && !await stopTunnel()) throw new Error("stop_error");
+  const abort = loginAbort;
+  let settings, chosen, autoAbort;
+  do {
+    // The driver ends with the sign-in window, also after success.
+    autoAbort = new AbortController();
+    settingsAbort = autoAbort;
+    if (settingsLock) {
+      // Shown while an options page saves, for instance while it waits for the Primary Password.
+      // Disconnecting ends the wait; the save keeps its lock.
+      state.error = "settings_wait";
+      const aborted = new Promise(resolve => abort.signal.addEventListener("abort", resolve, { once: true }));
+      while (settingsLock && !abort.signal.aborted) await Promise.race([settingsLock.done, aborted]);
+      if (state.error === "settings_wait") state.error = null;
+    }
+    settings = await AutoLogin.settings();
+    chosen = await account();
+  } while (autoAbort.signal.aborted && version === generation);
+  if (version !== generation) return;
+  const driver = settings.on ? AutoLogin.driver({ settings, signal: AbortSignal.any([loginAbort.signal, autoAbort.signal]),
+    username: chosen.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain)).email,
+    onStop: reason => {
+      if (version !== generation) return;
+      state.error = reason;
+      if (loginWindow !== null) browser.windows.update(loginWindow, { focused: true }).catch(() => {});
+    } }) : null;
+  const token = await Gateway.signIn(id => { loginWindow = id; }, loginAbort.signal, driver)
+    .finally(() => autoAbort.abort());
+  if (version !== generation) return;
+  await native({ action: "start", token });
+  if (version !== generation) await stopTunnel();
+}
+
+browser.compose.onBeforeSend.addListener(async (tab, details) => {
+  if (!selected || !enabled) return {};
+  const chosen = await account();
+  // Only identities sending through an outgoing server on the university list use the tunnel.
+  if (!chosen?.identities.some(identity => identity.id === details.identityId && identity.tunnelled)) return {};
+  try {
+    await refresh();
+    if (state.key === "connected") return {};
+    await browser.windows.create({ url: "blocked.html", type: "popup", width: 440, height: 240 });
+  } catch (_) { /* A failed notice must still cancel the send. */ }
+  return { cancel: true };
+});
+
+async function handleMessage(message) {
+  switch (message.action) {
+    case "view": {
+      const chosen = await account();
+      return { ...state, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
+        candidates: await browser.unibird.candidates() };
+    }
+    case "refresh": return refresh();
+    case "connect": autoRenewals = 0; connect(); return {};
+    case "disconnect": await disconnect(); return {};
+    case "choose": {
+      await disconnect();
+      // A refused confirmation shows the account's state at once.
+      await browser.unibird.choose(message.accountId, message.enabled).catch(async error => { await refresh(); throw error; });
+      selected = message.accountId;
+      enabled = message.enabled;
+      await browser.storage.local.set({ selected, enabled });
+      return refresh();
+    }
+    case "webmail": return browser.windows.openDefaultBrowser(UNIVERSITY.gateway);
+    case "guide": return browser.windows.openDefaultBrowser(UNIVERSITY.guide);
+    case "options": return browser.runtime.openOptionsPage();
+    // The options page changes the automatic sign-in: a running one ends, the user goes on by hand.
+    case "settings": settingsAbort?.abort(); return {};
+    default: throw new Error("invalid_message");
+  }
+}
+browser.runtime.onMessage.addListener(message => {
+  if (["view", "refresh", "connect", "disconnect", "choose", "webmail", "guide", "options", "settings"].includes(message?.action)) return handleMessage(message);
+  return undefined;
+});
+browser.alarms.onAlarm.addListener(async alarm => {
+  // Every 10 s while a connection is wanted or a stop is pending; otherwise once a minute, as
+  // each request of an idle profile starts the helper.
+  if (alarm.name === "status" && (wantConnection || stopPending || Date.now() - state.checked >= IDLE_CHECK)) await refresh();
+  if (alarm.name === "mail") { await refresh(); await browser.unibird.checkMail(); }
+});
+browser.runtime.onInstalled.addListener(details => {
+  if (details.reason === "install") browser.runtime.openOptionsPage();
+});
+browser.accounts.onDeleted.addListener(() => refresh());
+browser.accounts.onUpdated.addListener(() => refresh());
+
+(async () => {
+  const stored = await browser.storage.local.get(["selected", "enabled", "wantConnection"]);
+  selected = stored.selected || null;
+  enabled = stored.enabled !== false;
+  wantConnection = stored.wantConnection === true;
+  const inspected = await browser.unibird.inspect();
+  // The mapping, which the filter uses, is written first when choosing: it decides the choice,
+  // also after a save that ended between the two writes. Its kept rules stay as they are.
+  if (inspected.mapping?.accountId && (inspected.mapping.accountId !== selected || inspected.mapping.enabled !== enabled)) {
+    selected = inspected.mapping.accountId;
+    enabled = inspected.mapping.enabled;
+    // Not deciding: the mapping decides again at every start.
+    await browser.storage.local.set({ selected, enabled }).catch(() => {});
+  }
+  await browser.alarms.create("status", { periodInMinutes: 1 / 6 });
+  await browser.alarms.create("mail", { periodInMinutes: 5 });
+  await refresh();
+})().catch(() => { state.key = "error"; state.error = "setup_error"; });

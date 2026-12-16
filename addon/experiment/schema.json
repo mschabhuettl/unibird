@@ -1,0 +1,12 @@
+[{"namespace":"unibird","functions":[
+  {"name":"inspect","type":"function","async":true,"parameters":[]},
+  {"name":"choose","type":"function","async":true,"parameters":[{"name":"accountId","type":"string"},{"name":"enabled","type":"boolean"}]},
+  {"name":"setPort","type":"function","async":true,"parameters":[{"name":"port","type":"integer","minimum":0,"maximum":65535}]},
+  {"name":"password","type":"function","async":true,"parameters":[]},
+  {"name":"candidates","type":"function","async":true,"parameters":[]},
+  {"name":"setSecret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]},{"name":"value","type":"string","maxLength":8192}]},
+  {"name":"secret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]}]},
+  {"name":"hasSecret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]}]},
+  {"name":"removeSecret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]}]},
+  {"name":"checkMail","type":"function","async":true,"parameters":[]}
+]}]

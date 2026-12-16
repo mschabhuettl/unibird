@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MPL-2.0
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class BuildTests(unittest.TestCase):
+    def test_reproducible_allowlisted_packages(self):
+        def build():
+            subprocess.run([sys.executable, ROOT / "scripts/build.py"], cwd=ROOT, check=True, capture_output=True)
+            return {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in (ROOT / "dist").iterdir() if path.suffix in (".xpi", ".gz")}
+        self.assertEqual(build(), build())
+        with zipfile.ZipFile(ROOT / "dist/unibird-0.1.0.xpi") as archive:
+            names = archive.namelist()
+            self.assertIn("manifest.json", names)
+            self.assertIn(b"var UNIVERSITY", archive.read("experiment/api.js"))
+            self.assertIn(b"var Policy", archive.read("experiment/api.js"))
+            # Written out: a stray file under addon/ must fail here, not ship.
+            expected = {"manifest.json", "LICENSE", "autologin.js", "background.js", "blocked.html", "fill.js", "gateway.js",
+                        "options.html", "policy.js", "popup.html", "style.css", "totp.js", "ui.js", "university.js",
+                        "experiment/api.js", "experiment/schema.json", "icons/bird.svg",
+                        "_locales/de/messages.json", "_locales/en/messages.json"}
+            self.assertEqual(set(names), expected)
+            self.assertEqual(len(names), len(set(names)))
+        with tarfile.open(ROOT / "dist/unibird-helper-0.1.0.tar.gz") as archive:
+            self.assertEqual({Path(name).name for name in archive.getnames()},
+                             {"unibird.py", "install.py", "uninstall.py", "README.md", "LICENSE"})
+
+
+FORBIDDEN_PATHS = ("material/", "test-results/", "prefs.js", "user.js", "logins.json",
+                   "key4.db", "cert9.db", "cookies.sqlite", ".log", ".pem", ".key", "__pycache__", "node_modules/")
+FORBIDDEN_TEXT = [b"-----BEGIN", b"/home/"]
+# An internal account prefix, kept only as a hash: six bytes and a backslash.
+FORBIDDEN_PREFIX = "1b68366150f160fec0d5955c73d1354fb4b9759c220051c61fc83cb7897c5eaf"
+
+
+def has_forbidden_prefix(data):
+    start = data.find(b"\\", 6)
+    while start != -1:
+        if hashlib.sha256(data[start - 6:start + 1]).hexdigest() == FORBIDDEN_PREFIX:
+            return True
+        start = data.find(b"\\", start + 1)
+    return False
+
+
+class PublicationTests(unittest.TestCase):
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True).stdout
+
+    def check(self, name, data, where):
+        for part in FORBIDDEN_PATHS:
+            self.assertNotIn(part, name, f"{where}: forbidden path {name}")
+        if name == "tests/test_build.py":
+            return  # this file holds the patterns themselves
+        for text in FORBIDDEN_TEXT:
+            self.assertFalse(text in data, f"{where}: {text!r} in {name}")
+        self.assertFalse(has_forbidden_prefix(data), f"{where}: internal account prefix in {name}")
+
+    def test_git_history_is_clean(self):
+        for commit in self.git("rev-list", "--all").split():
+            message = self.git("log", "-1", "--format=%an%n%ae%n%B", commit.decode())
+            self.check("commit message", message, commit.decode())
+            for line in self.git("ls-tree", "-r", commit.decode()).decode().splitlines():
+                meta, name = line.split("\t", 1)
+                blob = meta.split()[2]
+                self.check(name, self.git("cat-file", "-p", blob), commit.decode())
+
+    def test_packages_are_clean(self):
+        subprocess.run([sys.executable, ROOT / "scripts/build.py"], cwd=ROOT, check=True, capture_output=True)
+        with zipfile.ZipFile(ROOT / "dist/unibird-0.1.0.xpi") as archive:
+            for name in archive.namelist():
+                self.check(name, archive.read(name), "xpi")
+        with tarfile.open(ROOT / "dist/unibird-helper-0.1.0.tar.gz") as archive:
+            for member in archive.getmembers():
+                self.check(member.name, archive.extractfile(member).read(), "helper archive")

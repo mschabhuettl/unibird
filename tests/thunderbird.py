@@ -1,0 +1,1011 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Serial Thunderbird integration tests with isolated profiles and loopback fixtures.
+
+Every test package replaces the university constants with loopback fixtures, and the
+helper finds stand-ins for openconnect and ocproxy first on PATH. Nothing here talks to
+a university service. Each check prints PASS or raises."""
+import argparse
+import errno
+import re
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+sys.path.insert(0, str(ROOT / "scripts"))
+from package import addon_entries  # noqa: E402
+
+BINARIES = [Path("/mnt/data/tb-proxy-FP62/dl/esr140/thunderbird/thunderbird"),
+            Path("/mnt/data/tb-proxy-FP62/dl/rel/thunderbird/thunderbird")]
+ADDON_ID = "unibird@mschabhuettl.github.io"
+UNI, OTHER, UNI_NAME = "127.0.0.2", "127.0.0.3", "mail.uni.test"
+ENV_PREFS = {
+    "extensions.autoDisableScopes": 0, "extensions.enabledScopes": 15,
+    "xpinstall.signatures.required": False,
+    "devtools.console.stdout.content": True, "devtools.console.stdout.chrome": True,
+    "browser.dom.window.dump.enabled": True,
+    "mail.provider.suppress_dialog_on_startup": True,
+    "mail.shell.checkDefaultClient": False, "mailnews.start_page.enabled": False,
+    "app.update.enabled": False, "app.update.auto": False,
+    "datareporting.policy.dataSubmissionEnabled": False, "toolkit.telemetry.enabled": False,
+    "network.proxy.allow_hijacking_localhost": True,
+    "network.captive-portal-service.enabled": False, "network.connectivity-service.enabled": False,
+    "browser.region.network.url": "", "browser.region.update.enabled": False,
+    "extensions.webextOptionalPermissionPrompts": False,
+}
+
+
+def available_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def inject(text, anchor, replacement):
+    # A missing anchor would silently disable a hook and let a check pass for nothing.
+    assert text.count(anchor) == 1, f"test hook anchor not found exactly once: {anchor!r}"
+    return text.replace(anchor, replacement)
+
+
+def pref_lines(values):
+    return "".join(f"user_pref({json.dumps(key)}, {json.dumps(value)});\n" for key, value in values.items())
+
+
+def account_prefs(config, uni_host):
+    values = {
+        "mail.accountmanager.accounts": "account1,account2,account3",
+        "mail.accountmanager.defaultaccount": "account1", "mail.accountmanager.localfoldersserver": "server3",
+        "mail.account.account3.server": "server3", "mail.server.server3.type": "none",
+        "mail.server.server3.hostname": "Local Folders", "mail.server.server3.userName": "nobody",
+        "mail.server.server3.directory-rel": "[ProfD]Mail/Local Folders", "mail.smtpservers": "smtp1,smtp2",
+    }
+    for i, host in enumerate((uni_host, OTHER), 1):
+        values.update({
+            f"mail.account.account{i}.server": f"server{i}", f"mail.account.account{i}.identities": f"id{i}",
+            f"mail.server.server{i}.type": "imap", f"mail.server.server{i}.hostname": host,
+            f"mail.server.server{i}.port": config["imap"], f"mail.server.server{i}.userName": "fixture",
+            f"mail.server.server{i}.socketType": 3, f"mail.server.server{i}.authMethod": 3,
+            f"mail.server.server{i}.login_at_startup": True, f"mail.server.server{i}.check_new_mail": True,
+            f"mail.server.server{i}.check_time": 1,
+            f"mail.server.server{i}.directory-rel": f"[ProfD]ImapMail/fixture{i}",
+            f"mail.identity.id{i}.useremail": "fixture@edu.uni-graz.at" if i == 1 else "fixture@other.test",
+            f"mail.identity.id{i}.fullName": "Test", f"mail.identity.id{i}.smtpServer": f"smtp{i}",
+            f"mail.identity.id{i}.valid": True, f"mail.identity.id{i}.fcc": False,
+            f"mail.identity.id{i}.compose_html": False,
+            f"mail.smtpserver.smtp{i}.hostname": host, f"mail.smtpserver.smtp{i}.port": config["smtp"],
+            f"mail.smtpserver.smtp{i}.authMethod": 1, f"mail.smtpserver.smtp{i}.try_ssl": 2,
+            f"mail.smtpserver.smtp{i}.username": "fixture",
+        })
+    return values
+
+
+class Suite:
+    def __init__(self, work, config, services):
+        self.work, self.config, self.services = work, config, services
+        self.events_path = Path(config["events"])
+        # Proves the repeat of a take-over run: so many first attempts count as not exercised.
+        self.force_not_exercised = int(os.environ.get("UNIBIRD_FORCE_NOT_EXERCISED", "0"))
+
+    # ----- packages -------------------------------------------------------------------
+    def package(self, path, mode, fixture, version=None):
+        entries = {name: data for name, data in addon_entries().items()}
+        manifest = json.loads(entries["manifest.json"])
+        if version:
+            manifest["version"] = version
+        manifest["permissions"] += ["compose.send", f"https://{UNI}/*"]
+        product = mode in ("product", "auto", "nohelper", "lifecycle")
+        base = ["university.js", "policy.js"]
+        manifest["background"]["scripts"] = base + (["gateway.js", "totp.js", "autologin.js", "background.js"] if product else []) + ["driver.js"]
+        cfg = self.config
+        university = entries["university.js"].decode()
+        university = inject(university, '"https://univpn.uni-graz.at/"', json.dumps(f"https://{UNI}:{cfg['https']}/"))
+        university = inject(university, '"https://login.uni-graz.at"', json.dumps(f"https://{UNI}:{cfg['login']}"))
+        university = inject(university, '"email.uni-graz.at"', f"{json.dumps(UNI)}, {json.dumps(UNI_NAME)}")
+        entries["university.js"] = university.encode()
+        api = entries["experiment/api.js"].decode()
+        # The Experiment carries its own copy of the university constants (scripts/package.py).
+        api = inject(api, '"email.uni-graz.at"', f"{json.dumps(UNI)}, {json.dumps(UNI_NAME)}")
+        api = inject(api, "  pps.registerChannelFilter(filter, 0xffffffff);\n",
+                     '  pps.registerChannelFilter(filter, 0xffffffff);\n  dump("UNIBIRD_REGISTERED " + Date.now() / 1000 + "\\n");\n')
+        api = inject(api, "        if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {\n",
+                     "        if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {\n"
+                     '          dump("UNIBIRD_FILTER " + Date.now() / 1000 + " " + uri.scheme + " " + uri.asciiHost + ":" + port + " -> " + activePort + "\\n");\n')
+        api = inject(api, "  deadPort = deadSocket.port;\n", '  deadPort = deadSocket.port;\n  dump("UNIBIRD_DEAD " + deadPort + "\\n");\n')
+        if fixture.get("noguard"):
+            # First line alone: the add-on must not switch off Thunderbird's start-up check.
+            api = inject(api, "    Services.prefs.setBoolPref(name, false);\n", "")
+            api = inject(api, "      for (const name of Object.keys(mapping.guard || {})) Services.prefs.setBoolPref(name, false);\n", "")
+        if mode == "exception":
+            api = inject(api, "          result = proxy(activePort);", '          throw new Error("forced_fixture");')
+        # Start-up hook: optional delay of the whole Experiment start, read from a test pref.
+        api = inject(api, "  onStartup() {", """  onStartup() {
+    Cc["@mozilla.org/network/native-dns-override;1"].getService(Ci.nsINativeDNSResolverOverride).addIPOverride("mail.uni.test", "127.0.0.2");
+    const fixtureDelay = Services.prefs.getIntPref("unibird.fixture.delay", 0);
+    dump("UNIBIRD_START " + Date.now() / 1000 + " delay=" + fixtureDelay + "\\n");
+    if (fixtureDelay) setTimeout(() => this.startFixture(), fixtureDelay); else this.startFixture();
+  }
+  startFixture() {""")
+        extra = (TESTS / "test-api.js").read_text()
+        schema = json.loads(entries["experiment/schema.json"])
+        functions = schema[0]["functions"]
+        functions += [{"name": "testLog", "type": "function", "async": True, "parameters": [{"name": "value", "type": "string"}]},
+                      {"name": "testBiff", "type": "function", "async": True, "parameters": []},
+                      {"name": "testAddLogin", "type": "function", "async": True, "parameters": [{"name": "password", "type": "string"}]},
+                      {"name": "testHttp", "type": "function", "async": True, "parameters": [{"name": "url", "type": "string"}]},
+                      {"name": "testPrefs", "type": "function", "async": True, "parameters": [{"name": "names", "type": "array", "items": {"type": "string"}}]},
+                      {"name": "testCreateAccount", "type": "function", "async": True, "parameters": [
+                          {"name": "host", "type": "string"}, {"name": "imapPort", "type": "integer"},
+                          {"name": "smtpPort", "type": "integer"}, {"name": "email", "type": "string"}]},
+                      {"name": "testKeyReuse", "type": "function", "async": True, "parameters": [{"name": "remove", "type": "boolean"}]},
+                      {"name": "testAddIdentity", "type": "function", "async": True, "parameters": [
+                          {"name": "accountKey", "type": "string"}, {"name": "host", "type": "string"}, {"name": "port", "type": "integer"},
+                          {"name": "socketType", "type": "integer"}, {"name": "email", "type": "string"},
+                          {"name": "connect", "type": "integer", "optional": True}]}]
+        if mode == "lifecycle":
+            extra += (TESTS / "lifecycle-api.js").read_text()
+            # Marks which package's Experiment code actually runs.
+            api = f"const FIXTURE_BUILD = {json.dumps(manifest['version'])};\n" + api
+            functions += [{"name": "testStage", "type": "function", "async": True, "parameters": []},
+                          {"name": "testBuild", "type": "function", "async": True, "parameters": []},
+                          {"name": "testLifecycle", "type": "function", "async": True, "parameters": [{"name": "updatePath", "type": "string"}]}]
+        api = inject(api, "      async inspect() {", extra + "      async inspect() {")
+        entries["experiment/api.js"] = api.encode()
+        entries["experiment/schema.json"] = json.dumps(schema).encode()
+        if product:
+            background = entries["background.js"].decode()
+            background = inject(background, "    expiredNotified = true;\n",
+                                '    expiredNotified = true;\n    browser.unibird.testLog(JSON.stringify({ notification: true }));\n')
+            entries["background.js"] = background.encode()
+        driver = {"transport": "transport-driver.js", "exception": "transport-driver.js", "product": "product-driver.js",
+                  "auto": "auto-driver.js", "nohelper": "nohelper-driver.js", "lifecycle": "lifecycle-driver.js"}[mode]
+        entries["driver.js"] = (f"const FIXTURE = {json.dumps(fixture)};\n" + (TESTS / driver).read_text()).encode()
+        entries["manifest.json"] = json.dumps(manifest).encode()
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in entries.items():
+                archive.writestr(name, data)
+
+    def foreign_package(self, path):
+        manifest = {"manifest_version": 2, "name": "foreign", "version": "1.0",
+                    "browser_specific_settings": {"gecko": {"id": "foreign@fixture.test"}},
+                    "permissions": ["nativeMessaging"], "background": {"scripts": ["foreign.js"]}}
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("manifest.json", json.dumps(manifest))
+            archive.writestr("foreign.js", (TESTS / "foreign.js").read_text())
+
+    # ----- profiles and runs ----------------------------------------------------------
+    def profile(self, label, uni_host=UNI):
+        folder = self.work / label
+        profile = folder / "profile"
+        (profile / "extensions").mkdir(parents=True)
+        # Account prefs go to prefs.js so that what the add-on persists survives restarts.
+        (profile / "prefs.js").write_text(pref_lines(account_prefs(self.config, uni_host)))
+        (profile / "user.js").write_text(pref_lines(ENV_PREFS))
+        subprocess.run(["certutil", "-N", "-d", f"sql:{profile}", "--empty-password"], check=True, capture_output=True)
+        subprocess.run(["certutil", "-A", "-n", "Fixture", "-t", "C,,", "-i", self.config["ca"], "-d", f"sql:{profile}"],
+                       check=True, capture_output=True)
+        return folder, profile
+
+    def home(self, folder, helper=True):
+        home = folder / "home"
+        home.mkdir(exist_ok=True)
+        env = dict(os.environ, HOME=str(home), MOZ_CRASHREPORTER_DISABLE="1",
+                   PATH=str(TESTS / "stand-ins") + os.pathsep + os.environ["PATH"],
+                   UNIBIRD_FIXTURE_CONFIG=str(self.work / "config.json"))
+        if helper:
+            subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True)
+        return env
+
+    def mark(self):
+        return len(self.events_path.read_text().splitlines())
+
+    def events(self, since):
+        return [json.loads(line) for line in self.events_path.read_text().splitlines()[since:]]
+
+    def launch(self, binary, profile, log_path, env, seconds, done=(), triggers=()):
+        """Runs Thunderbird until a done marker appears in its log or the time is up.
+        triggers: (marker, action) pairs, each action runs once when its marker appears."""
+        pending = list(triggers)
+        with log_path.open("a") as output:
+            process = subprocess.Popen([str(binary), "--headless", "--no-remote", "--profile", str(profile)],
+                                       stdout=output, stderr=subprocess.STDOUT, env=env)
+            deadline = time.monotonic() + seconds
+            try:
+                while process.poll() is None and time.monotonic() < deadline:
+                    content = log_path.read_text(errors="replace")
+                    for item in list(pending):
+                        if item[0] in content:
+                            pending.remove(item)
+                            item[1]()
+                    if any(marker in content for marker in done) or 'UNIBIRD_TEST {"error":' in content:
+                        time.sleep(1)
+                        break
+                    time.sleep(.5)
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        return log_path.read_text(errors="replace")
+
+    @staticmethod
+    def records(output):
+        records = []
+        for line in output.splitlines():
+            if line.startswith("UNIBIRD_TEST "):
+                records.append(json.loads(line.split(" ", 1)[1]))
+        return records
+
+    @staticmethod
+    def times(output, prefix):
+        return [float(line.split()[1]) for line in output.splitlines() if line.startswith(prefix + " ")]
+
+    def common(self, output, events, label, uni_host=UNI, egress=("127.0.0.9",)):
+        assert "UNIBIRD_START" in output, f"{label}: extension did not start"
+        assert 'UNIBIRD_TEST {"error":' not in output and "START_ERROR" not in output, f"{label}: driver error"
+        uni = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI]
+        other = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == OTHER]
+        assert not [e for e in uni if e["peer"] not in egress], f"{label}: DIRECT CONNECTION of the mapped host: {uni}"
+        assert other and all(e["peer"] == "127.0.0.1" for e in other), f"{label}: other account not direct: {other}"
+        assert all(e["address_type"] == 3 for e in events if e["kind"] == "proxy"), f"{label}: proxy got resolved addresses"
+        return uni, other
+
+    def message(self, events, host, peer):
+        return [e for e in events if e["kind"] == "message" and e["host"] == host and e["peer"] == peer and e["tls"]]
+
+    # ----- line 1 and 2: transport --------------------------------------------------
+    def transport(self, binary, version, mode, seconds=20):
+        label = f"{version}-{mode}"
+        uni_host = UNI_NAME if mode == "up" else UNI
+        folder, profile = self.profile(label, uni_host)
+        fixture = {"up": mode in ("up", "drop"), "proxy": self.config["proxy"], "choose": True,
+                   "https": f"https://{uni_host}:{self.config['https']}/"}
+        if mode == "failover":
+            fixture.update(failover=30, host=uni_host, mailPorts=[self.config["imap"], self.config["smtp"]])
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "exception" if mode == "exception" else "transport", fixture)
+        env = self.home(folder, helper=False)
+        since = self.mark()
+        triggers = []
+        squatted = []
+
+        def squat():
+            # Another local process tries to take the dead port while the add-on runs.
+            port = int(re.search(r"UNIBIRD_DEAD (\d+)", Path(folder / "thunderbird.log").read_text()).group(1))
+            with socket.socket() as foreign:
+                foreign.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    foreign.bind(("127.0.0.1", port))
+                    foreign.listen(1)
+                    squatted.append(("bound", port))
+                except OSError as error:
+                    squatted.append((error.errno, port))
+        if mode in ("down", "failover"):
+            triggers = [('"probe":false', squat)]
+        if mode == "drop":
+            triggers = [('"sent":"uni"', lambda: os.kill(self.services.pid, signal.SIGUSR1))]
+        # The failover rounds take 150 s on an idle machine; the run ends once they are done.
+        done = ['"failoverDone":true'] if mode == "failover" else ()
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, seconds, done=done, triggers=triggers)
+        events = self.events(since)
+        uni, _ = self.common(output, events, label, uni_host)
+        filtered = self.times(output, "UNIBIRD_FILTER")
+        assert filtered, f"{label}: the filter never saw the mapped host, the check proves nothing"
+        assert self.message(events, OTHER, "127.0.0.1"), f"{label}: other account did not send"
+        https = [e for e in events if e["kind"] == "https" and e["role"] == "gateway"]
+        assert https and all(e["peer"] == "127.0.0.1" for e in https), f"{label}: HTTPS to the mapped name not direct: {https}"
+        if mode == "failover":
+            records = self.records(output)
+            rounds = [r for r in records if "round" in r]
+            assert {"failoverDone": True} in records and len(rounds) == 30, records[-3:]
+            assert not uni, f"{label}: blocked traffic arrived: {uni}"
+            prefs = next(r["prefs"] for r in records if "prefs" in r)
+            print(f"PASS {label}: {len(rounds)} rounds over 150 s of HTTP to the mapped mail ports ({rounds[0]['http']}), "
+                  f"each followed by IMAP and SMTP: none direct; {len(filtered)} filtered; prefs {prefs}", flush=True)
+            return
+        if mode in ("up", "drop"):
+            assert {"probe": True} in self.records(output), f"{label}: probe failed"
+            assert {e["kind"] for e in uni} == {"imap", "smtp"}, f"{label}: mapped mail missing: {uni}"
+            assert self.message(events, UNI, "127.0.0.9"), f"{label}: mapped SMTP not sent through the proxy"
+            assert any(e["kind"] == "proxy" and e["host"] == uni_host for e in events), f"{label}: proxy not used with the name"
+        else:
+            assert not uni, f"{label}: blocked traffic arrived: {uni}"
+        if mode == "down":
+            assert squatted and squatted[0][0] == errno.EADDRINUSE, f"{label}: a foreign process could listen on the dead port: {squatted}"
+            print(f"PASS {label}-deadport: a foreign listener on the dead port {squatted[0][1]} is refused (EADDRINUSE)", flush=True)
+        if mode == "drop":
+            stopped = next(e["time"] for e in events if e["kind"] == "proxy_stopped")
+            after = [t for t in filtered if t > stopped]
+            assert not [e for e in uni if e["time"] > stopped], f"{label}: mapped mail after the proxy stopped"
+            assert after and max(after) >= stopped + 120, f"{label}: reconnects not watched for 120 s: {after[-3:]}"
+            assert any(e["time"] >= stopped + 120 for e in events if e.get("host") == OTHER), f"{label}: other account stopped"
+            print(f"PASS {label}: {len(after)} filtered mapped connections over {max(after) - stopped:.0f} s after the "
+                  "proxy stopped, none arrived, other account kept working", flush=True)
+            return
+        print(f"PASS {label}: mapped host {'through the proxy' if fixture['up'] else 'blocked'}, "
+              f"other account direct, HTTPS to the mapped name direct", flush=True)
+
+    # ----- confirmed account across an application restart ---------------------------
+    def restart(self, binary, version):
+        label = f"{version}-restart"
+        folder, profile = self.profile(label)
+        fixture = {"up": True, "proxy": self.config["proxy"], "choose": True, "restart": True,
+                   "https": f"https://{UNI}:{self.config['https']}/"}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", fixture)
+        env = self.home(folder, helper=False)
+        inspections = []
+        for start in range(2):
+            (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "unibird.fixture.restarted": bool(start)}))
+            since = self.mark()
+            output = self.launch(binary, profile, folder / f"thunderbird-{start}.log", env, 20)
+            events = self.events(since)
+            uni, _ = self.common(output, events, f"{label}-{start}")
+            inspection = next(r["inspection"] for r in self.records(output) if "inspection" in r)
+            inspections.append(inspection)
+            assert inspection["mapping"]["accountId"] == "account1" and inspection["valid"], \
+                f"{label}-{start}: the confirmed account was not kept: {inspection}"
+            assert {"probe": True} in self.records(output), f"{label}-{start}: probe failed"
+            assert {e["kind"] for e in uni} == {"imap", "smtp"}, f"{label}-{start}: mapped mail missing: {uni}"
+            assert self.message(events, UNI, "127.0.0.9"), f"{label}-{start}: mapped SMTP not sent through the proxy"
+        print(f"PASS {label}: account confirmed once, after the restart without choosing it is still confirmed "
+              f"({inspections[1]['mapping']['accountId']}, valid) and mapped IMAP and SMTP go through the proxy", flush=True)
+        # "Off" for the account, stored at the first start, holds after the restart as well.
+        label = f"{version}-restart-off"
+        folder, profile = self.profile(label)
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport",
+                     {"choose": True, "off": True, "restart": True, "quiet": True, "proxy": 0, "https": ""})
+        env = self.home(folder, helper=False)
+        for start in range(2):
+            (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "unibird.fixture.restarted": bool(start)}))
+            since = self.mark()
+            output = self.launch(binary, profile, folder / f"thunderbird-{start}.log", env, 15)
+            events = self.events(since)
+            assert "UNIBIRD_START" in output and 'UNIBIRD_TEST {"error":' not in output, f"{label}-{start}: driver error"
+            inspection = next(r["inspection"] for r in self.records(output) if "inspection" in r)
+            assert inspection["mapping"]["accountId"] == "account1" and inspection["mapping"]["enabled"] is False, \
+                f"{label}-{start}: the stored off was not kept: {inspection}"
+        uni = [e for e in events if e["kind"] == "imap" and e["host"] == UNI]
+        assert uni and all(e["peer"] == "127.0.0.1" for e in uni), f"{label}: the account switched off was not left direct: {uni}"
+        assert not self.times(output, "UNIBIRD_FILTER"), f"{label}: the filter still took the account switched off"
+        print(f"PASS {label}: off stored once, after the restart still off for {inspection['mapping']['accountId']}; "
+              f"its {len(uni)} IMAP connections direct, none filtered", flush=True)
+
+    # ----- university account created while the add-on runs ---------------------------
+    def newaccount(self, binary, version):
+        label = f"{version}-newaccount"
+        folder, profile = self.profile(label)
+        # Only the other account and Local Folders at start; the university account comes later.
+        prefs = {key: value for key, value in account_prefs(self.config, UNI).items()
+                 if not re.search(r"\.(account1|server1|id1|smtp1)\.", key)}
+        prefs.update({"mail.accountmanager.accounts": "account2,account3", "mail.accountmanager.defaultaccount": "account2",
+                      "mail.smtpservers": "smtp2"})
+        (profile / "prefs.js").write_text(pref_lines(prefs))
+        fixture = {"create": {"host": UNI, "imap": self.config["imap"], "smtp": self.config["smtp"],
+                              "email": "new@edu.uni-graz.at"}, "proxy": 0, "https": f"https://{UNI}:{self.config['https']}/"}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", fixture)
+        env = self.home(folder, helper=False)
+        since = self.mark()
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 25)
+        events = self.events(since)
+        uni, _ = self.common(output, events, label, egress=())
+        records = self.records(output)
+        before, after = [r["inspection"] for r in records if "inspection" in r]
+        assert not before["mapping"], f"{label}: a university account existed before it was created: {before}"
+        assert any(r.get("created") for r in records), f"{label}: the account was not created: {records}"
+        mapping = after["mapping"]
+        rules = {(rule["host"], rule["port"]) for rule in mapping["rules"]} if mapping else set()
+        assert {(UNI, self.config["imap"]), (UNI, self.config["smtp"])} <= rules and mapping["enabled"], \
+            f"{label}: the new university account is not blocked: {mapping}"
+        filtered = {line.rsplit(":", 1)[1].split()[0] for line in output.splitlines()
+                    if line.startswith("UNIBIRD_FILTER ") and f" {UNI}:" in line}
+        assert {str(self.config["imap"]), str(self.config["smtp"])} <= filtered, \
+            f"{label}: IMAP and SMTP of the new account were not both attempted: {filtered}"
+        assert not uni, f"{label}: mail of the new university account arrived: {uni}"
+        assert any(line.startswith("UNIBIRD_FILTER ") and f" https {UNI}:{self.config['imap']} -> 0" in line for line in output.splitlines()), \
+            f"{label}: the connection opened in the same call as the account was not blocked by the filter"
+        assert self.message(events, OTHER, "127.0.0.1"), f"{label}: other account did not send"
+        print(f"PASS {label}: university account created through the account setup back end while the add-on ran; "
+              "its IMAP port opened in the same call and, without a restart, its IMAP and SMTP are blocked (dead port), "
+              "nothing arrived; other account direct", flush=True)
+
+    # ----- outgoing server added to the confirmed account while connected ---------------
+    def addserver(self, binary, version):
+        label = f"{version}-addserver"
+        folder, profile = self.profile(label)
+        fixture = {"up": True, "proxy": self.config["proxy"], "choose": True, "https": "",
+                   "addserver": {"host": UNI, "port": self.config["smtp"], "spare": self.config["spare"], "email": "alias@edu.uni-graz.at"}}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", fixture)
+        env = self.home(folder, helper=False)
+        since = self.mark()
+        added = []
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 25,
+                             triggers=[('"added":', lambda: added.append(time.time()))])
+        events = self.events(since)
+        # First of all: a port no rule covered, opened in the same call that added it.
+        arrived = [e for e in events if e["kind"] == "spare"]
+        assert not arrived, f"{label}: DIRECT ARRIVAL at an endpoint opened in the same call that added it: {arrived}"
+        uni, _ = self.common(output, events, label)
+        records = self.records(output)
+        assert {"probe": True} in records, f"{label}: probe failed"
+        assert added, f"{label}: the identity was not added: {records}"
+        spare = [line for line in output.splitlines() if line.startswith("UNIBIRD_FILTER ") and f" {UNI}:{self.config['spare']} -> 0" in line]
+        assert spare, f"{label}: the endpoint opened in the same call was not blocked by the filter"
+        at = next(r["at"] for r in records if "added" in r)
+        after = next(r for r in records if "stored" in r)
+        assert after["stored"]["reconfirm"] is True, f"{label}: the stored mapping was not blocked by the add-on's watchers: {after}"
+        assert after["candidates"][0]["reconfirm"] is True, f"{label}: the choice does not ask to confirm again: {after}"
+        late = [e for e in uni if e["time"] > at]
+        assert not late, f"{label}: mail of the account arrived after it gained an endpoint: {late}"
+        lines = output.splitlines()
+        start = next(index for index, line in enumerate(lines) if line.startswith('UNIBIRD_TEST {"added":'))
+        blocked = [line for line in lines[start:] if line.startswith("UNIBIRD_FILTER ") and f" {UNI}:{self.config['smtp']} -> 0" in line]
+        assert blocked, f"{label}: no send to the new endpoint was tried and blocked"
+        print(f"PASS {label}: identities with new outgoing servers added to the connected account: one on a port no rule "
+              f"covered, opened in the same privileged call, blocked by the filter and nothing arrived there; one on the confirmed "
+              f"host and port without STARTTLS, {len(blocked)} sends to it blocked once the add-on's watchers stored reconfirm; "
+              "no mail of the account arrived from the moment of the additions", flush=True)
+
+    # ----- an account that becomes a university account while Thunderbird runs ---------
+    def becomes(self, binary, version):
+        label = f"{version}-becomes"
+        folder, profile = self.profile(label)
+        prefs = account_prefs(self.config, UNI)
+        prefs.update({"mail.identity.id1.useremail": "fixture@private.test",
+                      "mail.server.server1.login_at_startup": False, "mail.server.server1.check_new_mail": False})
+        (profile / "prefs.js").write_text(pref_lines(prefs))
+        fixture = {"becomes": {"host": UNI, "spare": self.config["spare"]}, "proxy": 0, "https": ""}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", fixture)
+        env = self.home(folder, helper=False)
+        since = self.mark()
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 30)
+        events = self.events(since)
+        records = self.records(output)
+        # First of all: the new identity's outgoing server, opened in the same call that added it.
+        arrived = [e for e in events if e["kind"] == "spare"]
+        assert not arrived, f"{label}: DIRECT ARRIVAL at an endpoint opened in the same call that added it: {arrived}"
+        assert 'UNIBIRD_TEST {"error":' not in output, f"{label}: driver error"
+        at = next(r["at"] for r in records if "added" in r)
+        late = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and e["time"] > at]
+        assert not late, f"{label}: DIRECT CONNECTION of the account after it became a university account: {late}"
+        lines = output.splitlines()
+        start = next(index for index, line in enumerate(lines) if line.startswith('UNIBIRD_TEST {"added":'))
+        assert any(line.startswith("UNIBIRD_FILTER ") and f" http {UNI}:{self.config['spare']} -> 0" in line for line in lines[start:]), \
+            f"{label}: the connection opened in the same call was not blocked by the filter"
+        blocked = {line.rsplit(":", 1)[1].split()[0] for line in lines[start:] if line.startswith("UNIBIRD_FILTER ") and f" {UNI}:" in line}
+        assert str(self.config["imap"]) in blocked, f"{label}: the account's IMAP was not blocked: {blocked}"
+        sent = [e for e in self.message(events, OTHER, "127.0.0.1") if e["time"] > at]
+        assert sent, f"{label}: the other account did not send directly after the change"
+        print(f"PASS {label}: an account that was no university account gained a university identity while Thunderbird ran; "
+              "the identity's outgoing server, opened in the same privileged call, was blocked by the filter and nothing arrived "
+              "there; the account's IMAP blocked, none of its mail arrived; the other account sent directly after the change", flush=True)
+
+    # ----- line 2: no helper ----------------------------------------------------------
+    def nohelper(self, binary, version):
+        label = f"{version}-nohelper"
+        folder, profile = self.profile(label)
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "nohelper", {})
+        env = self.home(folder, helper=False)
+        since = self.mark()
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 40, done=['"nohelperComplete":true'])
+        events = self.events(since)
+        uni, _ = self.common(output, events, label)
+        records = self.records(output)
+        assert {"afterConnect": "helper_missing", "error": None} in records, records
+        assert not uni, f"{label}: mapped mail arrived without helper: {uni}"
+        assert self.times(output, "UNIBIRD_FILTER"), f"{label}: the filter never saw the mapped host"
+        assert any(r.get("uni", "").startswith("cancelled") for r in records), records
+        assert {"blockedWindows": 1} in records, f"{label}: the send was not stopped by UniBird's notice"
+        assert not self.message(events, UNI, "127.0.0.1") and not self.message(events, UNI, "127.0.0.9")
+        assert {"other": "sent"} in records and self.message(events, OTHER, "127.0.0.1"), records
+        print(f"PASS {label}: state Helfer fehlt, mapped mail blocked and its send cancelled, other account sends", flush=True)
+
+    # ----- helper installed after Thunderbird first ran in a fresh home ------------------
+    def freshhome(self, binary, version):
+        label = f"{version}-freshhome"
+        folder, profile = self.profile(label)
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "nohelper", {"stateOnly": True})
+        env = self.home(folder, helper=False)
+        assert not (folder / "home/.mozilla").exists()
+        states = []
+        for start in range(2):
+            if start == 1:
+                subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True)
+            output = self.launch(binary, profile, folder / f"thunderbird-{start}.log", env, 20, done=['"fresh":'])
+            assert 'UNIBIRD_TEST {"error":' not in output, f"{label}-{start}: driver error"
+            states.append(next(r["fresh"] for r in self.records(output) if "fresh" in r))
+        assert states[0] == "helper_missing", f"{label}: before installing the helper was not missing: {states}"
+        assert states[1] == "disconnected", f"{label}: Thunderbird did not find the helper installed after its first start: {states}"
+        print(f"PASS {label}: first start in a fresh home without helper: {states[0]}; after install.py: {states[1]}", flush=True)
+
+    def keys(self, binary, version):
+        # The guard is bound to the account holding the server: account keys must not come back.
+        label = f"{version}-keys"
+        folder, profile = self.profile(label)
+        env = self.home(folder, helper=False)
+        keys = []
+        # One package for both starts: a package changed between them is started old, then updated.
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", {"keys": True, "proxy": 0, "https": ""})
+        for start in (1, 2):
+            (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "unibird.fixture.restarted": start == 2}))
+            output = self.launch(binary, profile, folder / f"thunderbird-{start}.log", env, 40, done=['"keys":'])
+            keys += next(r["keys"] for r in self.records(output) if "keys" in r)
+        accounts = [entry["account"] for entry in keys]
+        servers = [entry["server"] for entry in keys]
+        assert len(set(accounts)) == len(accounts), f"{label}: a removed account's key was handed out again: {keys}"
+        assert all(entry["empty"] == "null" for entry in keys), f"{label}: an account without a server does not give null: {keys}"
+        reused = "some handed out again" if len(set(servers)) < len(servers) else "none handed out again"
+        print(f"PASS {label}: two accounts created and removed, after a restart one more created: account keys "
+              f"{', '.join(accounts)} (none handed out again); server keys {', '.join(servers)} ({reused}); an account without a "
+              "server gives incomingServer null", flush=True)
+
+    # ----- line 3: start-up -----------------------------------------------------------
+    def startup(self, binary, version, restarts=10):
+        # First line alone: user.js forces Thunderbird's own start-up check on every start.
+        label = f"{version}-cold"
+        folder, profile = self.profile(label)
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", {"choose": True, "quiet": True, "noguard": True, "proxy": 0, "https": ""})
+        env = self.home(folder, helper=False)
+        forced = {"mail.server.server1.login_at_startup": True, "mail.server.server1.check_new_mail": True}
+        for start in range(restarts + 1):
+            (profile / "user.js").write_text(pref_lines({**ENV_PREFS, **forced}))
+            since = self.mark()
+            output = self.launch(binary, profile, folder / f"thunderbird-{start}.log", env, 14)
+            events = self.events(since)
+            uni, _ = self.common(output, events, f"{label}-{start}")
+            assert not uni, f"{label}-{start}: mapped mail arrived: {uni}"
+            started = self.times(output, "UNIBIRD_START")[0]
+            early = [t for t in self.times(output, "UNIBIRD_FILTER") if t < started + 3]
+            assert early, f"{label}-{start}: no start-up connection of the mapped host was attempted"
+            print(f"PASS {label}-{start} ({'install' if start == 0 else 'restart'}): start-up check on, "
+                  f"{len(early)} early mapped connections filtered, none direct", flush=True)
+        # Second line: registration made to lose by 5 s; the guard persisted by the add-on holds.
+        label = f"{version}-delayed"
+        folder, profile = self.profile(label)
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "transport", {"choose": True, "proxy": 0, "https": "", "delay": 5000})
+        env = self.home(folder, helper=False)
+        for start in range(restarts + 2):
+            control = start == restarts + 1
+            delay = 0 if start == 0 else 5000
+            prefs = {**ENV_PREFS, "unibird.fixture.delay": delay, **(forced if control else {})}
+            (profile / "user.js").write_text(pref_lines(prefs))
+            if start == 1:
+                persisted = (profile / "prefs.js").read_text()
+                assert 'user_pref("mail.server.server1.login_at_startup", false);' in persisted, "guard not persisted by the add-on"
+                assert 'user_pref("mail.server.server1.check_new_mail", false);' in persisted, "guard not persisted by the add-on"
+            since = self.mark()
+            output = self.launch(binary, profile, folder / f"thunderbird-{start}.log", env, 18 if delay else 14)
+            events = self.events(since)
+            uni = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI]
+            registered = self.times(output, "UNIBIRD_REGISTERED")
+            if control:
+                leaked = [e for e in uni if e["peer"] == "127.0.0.1"]
+                assert leaked, f"{label}-control: without the guard the delay did not make the first line lose"
+                print(f"PASS {label}-control: guard removed, registration delayed: {len(leaked)} direct connections "
+                      "arrived (the race is real; the guard is what holds)", flush=True)
+                continue
+            self.common(output, events, f"{label}-{start}")
+            assert registered, f"{label}-{start}: filter never registered"
+            if delay:
+                started = self.times(output, "UNIBIRD_START")[0]
+                assert registered[0] - started >= 4.5, f"{label}-{start}: registration was not delayed"
+                assert [t for t in self.times(output, "UNIBIRD_FILTER") if t > registered[0]], f"{label}-{start}: no later mail check"
+            print(f"PASS {label}-{start}: {'registration delayed 5 s, ' if delay else 'install, '}"
+                  "no direct connection of the mapped host", flush=True)
+
+    # ----- line 4: lifecycle ----------------------------------------------------------
+    def lifecycle(self, binary, version):
+        label = f"{version}-lifecycle"
+        folder, profile = self.profile(label)
+        twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
+        fixture = {"update": str(folder / "update.xpi"), "twofa": twofa}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "lifecycle", fixture)
+        self.package(folder / "update.xpi", "lifecycle", fixture, version="0.1.1")
+        env = self.home(folder)
+        (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
+        Path(self.config["end_session"]).unlink(missing_ok=True)
+        since = self.mark()
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 240, done=['"phase":"lifecycleComplete"'])
+        subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
+        events = self.events(since)
+        errors = [r for r in self.records(output) if "error" in r]
+        assert not errors, f"{label}: {errors}"
+        records = [r for r in self.records(output) if "phase" in r]
+        phases = {r["phase"]: r["at"] for r in records}
+        builds = {r["phase"]: r["build"] for r in records if "build" in r}
+        assert builds == {"installed": "0.1.0", "enabled": "0.1.0", "updated": "0.1.1"}, f"{label}: running code per phase: {builds}"
+        gap = {r["phase"]: r["guard"] for r in records if "guard" in r}
+        assert gap and all(values == [False, False] for values in gap.values()), \
+            f"{label}: the startup guard must stay on between the two versions: {gap}"
+        stored = {r["phase"]: r["mapping"] for r in records if "mapping" in r}
+        secrets = {r["phase"]: r["secrets"] for r in records if "secrets" in r}
+        assert secrets == {"disabled": 1, "lifecycleComplete": 0}, f"{label}: the 2FAuth token must stay on disable and go with removal: {secrets}"
+        assert stored.get("disabled") is True and stored.get("removed") is False, \
+            f"{label}: the stored mapping must survive disabling and go with removal: {stored}"
+        assert {"installed", "disabled", "reenabled", "enabled", "updated", "removed", "lifecycleComplete", "gap"} <= set(phases), phases
+        # The gap ends when the new version registers its filter. An access forced into the gap
+        # shows what happens there; the guard stops only Thunderbird's own fetching.
+        gap_end = min(t for t in self.times(output, "UNIBIRD_REGISTERED") if t > phases["gap"])
+        late = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and phases["gap"] <= e["time"] < gap_end]
+        assert any(e["kind"] == "imap" for e in late) and any(e["kind"] == "smtp" for e in late), \
+            f"{label}: the accesses forced into the gap did not happen: {late}"
+        # The message sent in the gap: its SMTP dialogue ends with DATA accepted by the fake server.
+        sent = next((r for r in records if r.get("phase") == "gapSent"), None)
+        delivered = [e for e in events if e["kind"] == "message" and e["host"] == UNI and e["time"] >= phases["gap"]]
+        assert delivered, f"{label}: the message sent in the gap was not delivered: {sent}"
+        direct = [e for e in late if e["peer"] == "127.0.0.1"]
+        # Once the new version's filter stands, everything goes through the proxy again.
+        settled = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and gap_end <= e["time"] < phases["updated"]]
+        assert all(e["peer"] == "127.0.0.9" for e in settled), f"{label}: direct connection after the new filter stood: {settled}"
+        summary = []
+        # The background reports "enabled" only once connected again; the switch itself is "reenabled".
+        for phase, end, peer in [("installed", "disabled", "127.0.0.9"), ("disabled", "reenabled", "127.0.0.1"),
+                                 ("reenabled", "gap", "127.0.0.9"), ("updated", "removed", "127.0.0.9"),
+                                 ("removed", "lifecycleComplete", "127.0.0.1")]:
+            new = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and phases[phase] <= e["time"] < phases[end]]
+            assert new and all(e["peer"] == peer for e in new), (phase, new)
+            summary.append(f"{phase}: new IMAP {'through the proxy' if peer == '127.0.0.9' else 'DIRECT'}")
+        opened = {e["connection"] for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases["disabled"]}
+        closed = {e["connection"] for e in events if e["kind"] == "imap_closed" and e["time"] <= phases["disabled"] + 0.5}
+        assert opened <= closed, "open IMAP connections were not closed on disable"
+        print(f"PASS {label}: through the background with automatic sign-in; open IMAP closed on disable; " + "; ".join(summary)
+              + f"; update ran the new code ({builds['updated']}), guard on through a gap of {gap_end - phases['gap']:.0f} s;"
+              f" accesses forced into the gap: {len(late)} ({sorted(e['kind'] for e in late)}), {len(direct)} of them DIRECT;"
+              f" message sent in the gap delivered {'DIRECT' if delivered[0]['peer'] == '127.0.0.1' else 'through the proxy'}"
+              f" (TLS {delivered[0]['tls']});"
+              f" after the new filter stood: {len(settled)} connections, all through the proxy;"
+              " stored mapping and 2FAuth token kept on disable, both gone after removal", flush=True)
+
+    # ----- lines 5 to 9: product flows ------------------------------------------------
+    def product(self, binary, version, mode="product", gateway=None, expect=None, source="twofa", attempt=1):
+        label = f"{version}-{mode}" + ("-local" if source == "local" else "") + (f"-{expect}" if expect and expect != "connected" else "")
+        # A repeated run gets its own profile, log and name.
+        label += f"-attempt{attempt}" if attempt > 1 else ""
+        folder, profile = self.profile(label)
+        twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "auto" if mode == "auto" else "product", {"twofa": twofa, "expect": expect, "source": source})
+        if mode == "product":
+            self.foreign_package(profile / "extensions/foreign@fixture.test.xpi")
+        env = self.home(folder)
+        (self.work / "gateway-mode.json").write_text(json.dumps({"run": label, **(gateway or {})}))
+        end = Path(self.config["end_session"])
+        end.unlink(missing_ok=True)
+        processes = []
+        ps = lambda: processes.append(subprocess.check_output(["ps", "-eo", "args"]))
+        triggers = [('"connected":"connected"', ps), ('"autoConnected":true', ps),
+                    ('"sentAfterConnect":true', end.touch), ('"autoConnected":true', end.touch),
+                    ('"ended":', lambda: end.unlink(missing_ok=True))]
+        foreign = []
+        if expect == "takeover":
+            triggers = [('"autoConnected":true', ps), ('"autoConnected":true', lambda: foreign.append(self.takeover()))]
+        if expect == "quit":
+            triggers = []
+        done = ['"productComplete":true', '"autoComplete":true']
+        since = self.mark()
+        if expect == "quit":
+            done = ['"autoConnected":true']
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 240, done=done, triggers=triggers)
+        if expect == "quit":
+            # Thunderbird is gone; nobody asks the helper any more. The tunnel must end on its own.
+            quit_at = time.time()
+            assert [e for e in self.events(since) if e["kind"] == "openconnect_start"], f"{label}: no tunnel was started"
+
+            def tunnel_alive():
+                for proc in Path("/proc").iterdir():
+                    try:
+                        if any(arg.endswith(b"stand-ins/openconnect") for arg in (proc / "cmdline").read_bytes().split(b"\0")[:2]):
+                            return True
+                    except OSError:
+                        continue
+                return False
+            assert tunnel_alive(), f"{label}: the tunnel did not survive Thunderbird at all"
+            ended = []
+            for attempt in range(130):
+                if not tunnel_alive():
+                    ended.append(time.time())
+                    break
+                time.sleep(1)
+            assert ended, f"{label}: the tunnel outlived Thunderbird for 130 s"
+            assert ended[0] - quit_at >= 60, f"{label}: ended before the grace for a restart: {ended[0] - quit_at:.0f} s"
+            subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
+            print(f"PASS {label}: Thunderbird quit with the tunnel up; the helper ended the tunnel after "
+                  f"{ended[0] - quit_at:.0f} s (grace 90 s for a restart)", flush=True)
+            return
+        for process in foreign:
+            process.terminate()
+            process.wait()
+        subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
+        end.unlink(missing_ok=True)
+        events = self.events(since)
+        records = self.records(output)
+        # Through the foreign server (egress 127.0.0.8) is counted in the take-over check itself.
+        uni, _ = self.common(output, events, label, egress=("127.0.0.9", "127.0.0.8") if expect == "takeover" else ("127.0.0.9",))
+        count = lambda kind: sum(e["kind"] == kind for e in events)
+        assert not [e for e in events if e["kind"] == "gateway_failure"], [e for e in events if e["kind"] == "gateway_failure"]
+        # Runs that reach a connection must have had the process list taken.
+        assert processes or count("openconnect_start") == 0, f"{label}: the process list was never taken while connected"
+        self.secrets_absent(folder, processes, label)
+        if mode == "product":
+            self.check_product(output, events, records, count, label)
+        else:
+            self.check_auto(output, events, records, count, label, expect, source)
+
+    def check_product(self, output, events, records, count, label):
+        assert "productComplete" in output, f"{label}: product flow did not finish"
+        first = next(r for r in records if "firstSend" in r)
+        assert first["firstSend"].startswith("cancelled") and first["draftRetained"] and first["blockedWindows"] == 1, first
+        other = next(r for r in records if "otherSend" in r)
+        assert other["otherSend"] == "sent" and other["blockedWindows"] == 1, other
+        for kind in ("certificate_question", "group_selected", "sso_start", "login_page", "password_accepted",
+                     "otp_accepted", "token_cookie", "final_page", "auth_reply"):
+            assert count(kind) == 1, (kind, count(kind))
+        assert count("otp_refused") == 1, "refused code missing"
+        assert [e["value"] for e in events if e["kind"] == "trust_answer"] == ["no"]
+        manual = next(r["manualFillAt"] for r in records if "manualFillAt" in r)
+        submitted = [e["time"] for e in events if e["kind"] in ("password_accepted", "password_refused")]
+        assert all(t > manual for t in submitted), "a page was filled before the user typed: automatic sign-in was off"
+        assert count("twofa_request") == 0, "2FAuth asked although automatic sign-in was off"
+        starts = [e for e in events if e["kind"] == "openconnect_start"]
+        assert len(starts) == 1 and starts[0]["token_ok"] and starts[0]["args_ok"], starts
+        connected = next(r for r in records if "connected" in r)
+        assert connected["connected"] == "connected" and connected["expires"], connected
+        messages = [e for e in events if e["kind"] == "message" and e["host"] == UNI]
+        assert len(messages) == 1 and messages[0]["peer"] == "127.0.0.9" and messages[0]["tls"], messages
+        ended = next(e["time"] for e in events if e["kind"] == "openconnect_end")
+        assert not [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and e["time"] > ended + 1]
+        assert [t for t in self.times(output, "UNIBIRD_FILTER") if t > ended + 1], "no mail attempt after the session ended"
+        assert sum(r == {"notification": True} for r in records) == 1, "not exactly one notification"
+        assert any(r.get("finalState") == "expired" for r in records), records
+        foreign = [line for line in output.splitlines() if "UNIBIRD_FOREIGN" in line]
+        assert foreign and "refused" in foreign[0] and "No such native application" in foreign[0], foreign
+        assert "answered" not in "".join(foreign), foreign
+        print(f"PASS {label}: group Studierende, certificate question, three pages, token cookie, auth-reply; "
+              "session token on the helper's stdin; secrets in no file, log or process list; draft kept with "
+              "attachment, one notice, other account unaffected, exactly one message after connecting; session end: "
+              "state, one notification, mail blocked, no reconnect; foreign extension refused", flush=True)
+
+    def takeover(self):
+        """Kills the tunnel's own SOCKS stand-in and starts a foreign one on the same port (egress 127.0.0.8)."""
+        for proc in Path("/proc").iterdir():
+            try:
+                args = (proc / "cmdline").read_bytes().split(b"\0")[:-1]
+            except OSError:
+                continue
+            if len(args) == 4 and args[1].endswith(b"fake_services.py"):
+                port = int(args[3])
+                os.kill(int(proc.name), signal.SIGKILL)
+                break
+        else:
+            raise AssertionError("tunnel proxy stand-in not found")
+        for attempt in range(100):
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)) != 0:
+                    break
+            time.sleep(.05)
+        process = subprocess.Popen([sys.executable, TESTS / "fake_services.py", self.work / "config.json", str(port), "127.0.0.8"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # The take-over counts from the moment the foreign server listens, read from the
+        # kernel's socket table rather than by connecting to it.
+        listen = f"0100007F:{port:04X} 00000000:0000 0A"
+        for attempt in range(200):
+            if listen in Path("/proc/net/tcp").read_text():
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError("the foreign SOCKS server did not start")
+        self.taken = time.time()
+        return process
+
+    def check_auto(self, output, events, records, count, label, expect, source):
+        assert "autoComplete" in output, f"{label}: automatic flow did not finish"
+        if expect == "takeover":
+            detected = next(r for r in records if "takeoverDetected" in r)
+            # Until UniBird notices, mail fetched meanwhile goes through the foreign server: a documented
+            # limit. One "proxy" record per connection the foreign server accepted.
+            foreign = [e for e in events if e["kind"] == "proxy" and e.get("egress") == "127.0.0.8"]
+            before = [e for e in foreign if e["time"] <= detected["at"]]
+            after = [e for e in foreign if e["time"] > detected["at"] + 1]
+            # Mail is fetched every 2 s and the status checked every 10 s, so a detection may come
+            # before any fetch: then the take-over was not exercised and the run is repeated.
+            if not before or self.force_not_exercised:
+                self.force_not_exercised = max(0, self.force_not_exercised - 1)
+                raise NotExercised(f"{label}: no connection reached the foreign SOCKS server before detection "
+                                   f"(detected {detected['at'] - self.taken:.1f} s after it listened; all through it: {foreign})")
+            assert not after, f"{label}: mail went through the foreign SOCKS server after detection: {after}"
+            # The status check runs every 10 s; with a 30 s check this took 19 s.
+            assert detected["takeoverDetected"] != "connected" and detected["at"] - self.taken < 15, (detected, self.taken)
+            print(f"PASS {label}: foreign SOCKS server on the tunnel port detected after {detected['at'] - self.taken:.0f} s "
+                  f"(state {detected['takeoverDetected']}); with mail fetched every 2 s, {len(before)} connections went "
+                  "through it before detection, none after", flush=True)
+            return
+        assert {"storedPassword": True} in records, f"{label}: the fixture password is not in the password store"
+        reused = [e for e in events if e["kind"] == "otp_refused" and e["reused"]]
+        assert not reused, "a code was sent twice"
+        if expect == "connected":
+            starts = [e for e in events if e["kind"] == "openconnect_start"]
+            assert len(starts) == 2 and all(s["token_ok"] for s in starts), starts
+            assert count("password_accepted") == 2 and count("otp_accepted") == 2 and count("otp_refused") == 2, events
+            assert [e["value"] for e in events if e["kind"] == "trust_answer"] == ["no", "no"]
+            assert {"renewed": True} in records and sum(r == {"notification": True} for r in records) == 1, records
+            if source == "local":
+                assert count("twofa_request") == 0 and {"secretStored": True} in records and {"secretRemoved": True} in records, records
+                print(f"PASS {label}: code computed in the add-on from an otpauth address in the password store (replaced and removed there) "
+                      "and accepted by the TOTP check; refused code retried once with a new code, trust answered no, ended session renewed once", flush=True)
+                return
+            assert count("twofa_request") >= 4 and all(e["status"] == "200" for e in events if e["kind"] == "twofa_request")
+            print(f"PASS {label}: filled from the password store and 2FAuth, refused code retried once with a new code, "
+                  "trust answered no, ended session renewed once", flush=True)
+            return
+        stopped = next(r for r in records if "stillStopped" in r)
+        assert stopped["stillStopped"] and stopped["windowOpen"], stopped
+        assert count("openconnect_start") == 0
+        if expect == "auto_code_refused":
+            assert count("otp_refused") == 2 and count("otp_accepted") == 0, "not exactly two automatic codes"
+            print(f"PASS {label}: two codes refused, automation stopped, window left to the user", flush=True)
+        elif expect == "auto_code_refused_clock":
+            assert count("otp_refused") == 2 and count("otp_accepted") == 0 and count("twofa_request") == 0
+            assert {"secretStored": True} in records and {"secretRemoved": True} in records, records
+            print(f"PASS {label}: wrong secret, two computed codes refused by the TOTP check, stopped with the clock hint, "
+                  "window left to the user", flush=True)
+        else:
+            assert count("password_accepted") + count("password_refused") == 0 and count("twofa_request") == 0
+            assert count("login_page") == 1
+            print(f"PASS {label}: changed page, nothing filled, window left to the user", flush=True)
+
+    def secrets_absent(self, folder, processes, label):
+        values = self.config["secrets"]
+        # The computed-code secret is kept encrypted in the password store: never in plain text anywhere.
+        everywhere = [values["password"], values["session"], values["sso"], values["totp"], values["totp"].lower()]
+        for snapshot in processes:
+            for value in everywhere + [values["twofa"]]:
+                assert value.encode() not in snapshot, f"{label}: secret in the process list"
+        for path in folder.rglob("*"):
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
+            for value in everywhere:
+                assert value.encode() not in data, f"{label}: secret in {path}"
+            # The 2FAuth token lives encrypted in the password store; only the test package
+            # carries it, as fixture input.
+            if path.suffix != ".xpi":
+                assert values["twofa"].encode() not in data, f"{label}: 2FAuth token in {path}"
+
+
+def certificates(work):
+    ca, ca_key, cert, key = work / "ca.pem", work / "ca.key", work / "fixture.pem", work / "fixture.key"
+    run = lambda *args: subprocess.run(args, check=True, capture_output=True)
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", str(ca_key), "-out", str(ca),
+        "-subj", "/CN=UniBird fixture CA", "-addext", "basicConstraints=critical,CA:TRUE")
+    ext = work / "fixture.ext"
+    ext.write_text(f"subjectAltName=IP:{UNI},IP:{OTHER},DNS:{UNI_NAME}\nbasicConstraints=CA:FALSE\n"
+                   "keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n")
+    csr = work / "fixture.csr"
+    run("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(csr), "-subj", f"/CN={UNI}")
+    run("openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key), "-CAcreateserial",
+        "-out", str(cert), "-days", "1", "-extfile", str(ext))
+    return ca, cert, key
+
+
+MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
+         "lifecycle", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes"]
+
+
+class NotExercised(AssertionError):
+    """The take-over run ended before any connection went through the foreign server."""
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--only", help="comma-separated: " + ",".join(MODES))
+    parser.add_argument("--work", type=Path, help="parent of the work directory (default: the system temp directory); "
+                        "it holds copies of Thunderbird, several hundred MB")
+    args = parser.parse_args()
+    modes = args.only.split(",") if args.only else MODES
+    assert set(modes) <= set(MODES), modes
+    work = Path(tempfile.mkdtemp(prefix="unibird-tests-", dir=args.work))
+    print(f"Artifacts: {work}", flush=True)
+    ca, cert, key = certificates(work)
+    config = {name: available_port() for name in ("imap", "smtp", "https", "login", "twofa", "proxy", "spare")}
+    fixture_secrets = {name: secrets.token_urlsafe(24) for name in ("sso", "session", "password", "twofa")}
+    fixture_secrets["totp"] = base64.b32encode(secrets.token_bytes(20)).decode()
+    config.update(ca=str(ca), cert=str(cert), key=str(key), events=str(work / "events.jsonl"),
+                  end_session=str(work / "end-session"),
+                  session_hash=hashlib.sha256(fixture_secrets["session"].encode()).hexdigest())
+    # The stand-ins read this file; it holds a hash of the session token, never a secret.
+    (work / "config.json").write_text(json.dumps(config))
+    Path(config["events"]).touch()
+    config["secrets"] = fixture_secrets
+    log = (work / "services.log").open("w")
+
+    def start_services():
+        process = subprocess.Popen([sys.executable, TESTS / "fake_services.py", work / "config.json"],
+                                   stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+        process.stdin.write(json.dumps(fixture_secrets).encode() + b"\n")
+        process.stdin.close()
+        time.sleep(.7)
+        if process.poll() is not None:
+            raise RuntimeError((work / "services.log").read_text())
+        return process
+
+    services = start_services()
+    try:
+        for source in [args.binary] if args.binary else BINARIES:
+            app = work / ("app-" + source.parents[1].name)
+            shutil.copytree(source.parent, app)
+            (app / "distribution").mkdir(exist_ok=True)
+            (app / "distribution/policies.json").write_text(json.dumps(
+                {"policies": {"Certificates": {"Install": [str(ca)]}, "DisableAppUpdate": True}}))
+            binary = app / "thunderbird"
+            version = subprocess.check_output([binary, "--version"], stderr=subprocess.DEVNULL).decode().strip().replace(" ", "-")
+            suite = Suite(work, config, services)
+            for mode in modes:
+                if mode in ("up", "down", "exception", "drop", "failover"):
+                    suite.transport(binary, version, mode, seconds=240 if mode == "failover" else 150 if mode == "drop" else 20)
+                elif mode == "nohelper":
+                    suite.nohelper(binary, version)
+                elif mode == "product":
+                    suite.product(binary, version)
+                elif mode == "auto":
+                    suite.product(binary, version, "auto", {"refuse": "first"}, "connected")
+                elif mode == "auto-refused":
+                    suite.product(binary, version, "auto", {"refuse": "all"}, "auto_code_refused")
+                elif mode == "auto-changed":
+                    suite.product(binary, version, "auto", {"changed": True}, "auto_page_changed")
+                elif mode == "auto-local":
+                    suite.product(binary, version, "auto", {"refuse": "first"}, "connected", "local")
+                elif mode == "auto-quit":
+                    suite.product(binary, version, "auto", {"refuse": "none"}, "quit")
+                elif mode == "auto-takeover":
+                    for attempt in range(1, 4):
+                        try:
+                            suite.product(binary, version, "auto", {"survive_proxy": True}, "takeover", attempt=attempt)
+                            break
+                        except NotExercised as error:
+                            if attempt == 3:
+                                raise
+                            print(f"NOT EXERCISED {error}; running it again", flush=True)
+                elif mode == "auto-local-wrong":
+                    suite.product(binary, version, "auto", {"wrong_secret": True}, "auto_code_refused_clock", "local")
+                elif mode == "lifecycle":
+                    suite.lifecycle(binary, version)
+                elif mode == "startup":
+                    suite.startup(binary, version)
+                elif mode == "restart":
+                    suite.restart(binary, version)
+                elif mode == "newaccount":
+                    suite.newaccount(binary, version)
+                elif mode == "keys":
+                    suite.keys(binary, version)
+                elif mode == "becomes":
+                    suite.becomes(binary, version)
+                elif mode == "freshhome":
+                    suite.freshhome(binary, version)
+                elif mode == "addserver":
+                    suite.addserver(binary, version)
+                if mode == "drop":
+                    services.terminate()
+                    services.wait()
+                    services = start_services()
+                    suite.services = services
+        print("Thunderbird integration: PASS", flush=True)
+    finally:
+        services.terminate()
+        services.wait()
+        log.close()
+
+
+if __name__ == "__main__":
+    main()

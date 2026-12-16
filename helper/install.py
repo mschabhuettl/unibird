@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Install the native host for the current Linux user."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+if sys.platform != "linux":
+    sys.exit("UniBird: Der Helfer unterstützt ausschließlich Linux.")
+# Thunderbird runs the helper as this user: nobody else may be able to replace it.
+os.umask(0o077)
+
+
+spec = importlib.util.spec_from_file_location("unibird", Path(__file__).with_name("unibird.py"))
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+
+
+def private_directory(path):
+    try:
+        helper.private_directory(path)
+    except helper.UnsafeDirectory as error:
+        sys.exit(f"UniBird: {error} ist kein eigenes Verzeichnis, nur für dich beschreibbar (Verweis, Datei, "
+                 f"anderer Besitzer, Schreibrecht für andere oder eine ACL). Installation abgebrochen. "
+                 f"Prüfe es mit ls -ld und getfacl; ein eigenes Verzeichnis wird mit chmod go-w sicher, "
+                 f"alles andere ersetze durch ein neues Verzeichnis. Liegt UniBird darin, lösche es und installiere neu.")
+
+
+root = Path.home() / ".local/lib/unibird"
+manifest = Path.home() / ".mozilla/native-messaging-hosts/at.unibird.vpn.json"
+# All places are checked before anything is written, the helper's state directory too.
+private_directory(root)
+private_directory(manifest.parent)
+private_directory(Path.home() / ".local/state/unibird")
+for target in (manifest, root / "unibird.py"):
+    if target.is_dir() and not target.is_symlink():
+        sys.exit(f"UniBird: {target} ist ein Verzeichnis. Installation abgebrochen. Entferne es und installiere neu.")
+# Removing first replaces a planted link instead of writing through it.
+(root / "unibird.py").unlink(missing_ok=True)
+shutil.copyfile(Path(__file__).with_name("unibird.py"), root / "unibird.py")
+(root / "unibird.py").chmod(0o700)
+manifest.unlink(missing_ok=True)
+manifest.write_text(json.dumps({
+    "name": "at.unibird.vpn", "description": "UniBird VPN-Helfer",
+    "path": str(root / "unibird.py"), "type": "stdio",
+    "allowed_extensions": ["unibird@mschabhuettl.github.io"]
+}, indent=2) + "\n")
+print("UniBird-Helfer installiert. Thunderbird neu starten.")
+missing = []
+if not shutil.which("openconnect"):
+    missing.append("openconnect")
+if not (shutil.which("ocproxy") or shutil.which("tunsocks")):
+    missing.append("ocproxy")
+if missing:
+    print("Fehlt: " + ", ".join(missing))
+    print("Arch Linux: openconnect (Repository), ocproxy (AUR).")
+    print("Fedora: openconnect, ocproxy. Falls nicht verfügbar: tunsocks als Proxy-Ersatz.")

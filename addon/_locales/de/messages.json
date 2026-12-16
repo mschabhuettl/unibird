@@ -1,0 +1,248 @@
+{
+  "description": {
+    "message": "Add-on für das Studierenden-Postfach der Uni Graz. UniBird stammt nicht von der Universität Graz."
+  },
+  "account_missing": {
+    "message": "Konto fehlt"
+  },
+  "reconfirm": {
+    "message": "Konto neu bestätigen (Einstellungen)"
+  },
+  "reconfirm_hint": {
+    "message": "neuer Mailserver, bitte neu bestätigen"
+  },
+  "settings_wait": {
+    "message": "Wartet, bis die Einstellungen gespeichert sind"
+  },
+  "helper_missing": {
+    "message": "Helfer fehlt"
+  },
+  "account_problem": {
+    "message": "Einstellungen geändert, nur ausschaltbar"
+  },
+  "outside_tunnel": {
+    "message": "sendet ohne Tunnel über"
+  },
+  "in_use": {
+    "message": "Von einem anderen Thunderbird-Profil verwendet"
+  },
+  "disconnected": {
+    "message": "Getrennt"
+  },
+  "signing_in": {
+    "message": "Anmeldung läuft"
+  },
+  "connected": {
+    "message": "Verbunden"
+  },
+  "expired": {
+    "message": "Sitzung abgelaufen"
+  },
+  "error": {
+    "message": "Fehler"
+  },
+  "disabled": {
+    "message": "Für dieses Konto ausgeschaltet"
+  },
+  "connect": {
+    "message": "Verbinden"
+  },
+  "disconnect": {
+    "message": "Trennen"
+  },
+  "sign_again": {
+    "message": "Erneut anmelden"
+  },
+  "webmail": {
+    "message": "Webmail öffnen"
+  },
+  "options": {
+    "message": "Einstellungen"
+  },
+  "refresh": {
+    "message": "Erneut prüfen"
+  },
+  "guide": {
+    "message": "Uni-Konto einrichten"
+  },
+  "last_check": {
+    "message": "Letzte Prüfung:"
+  },
+  "never": {
+    "message": "noch nicht geprüft"
+  },
+  "session_until": {
+    "message": "Sitzung bis"
+  },
+  "session_unknown": {
+    "message": "Der Helfer hat keine Ablaufzeit gemeldet."
+  },
+  "no_selection": {
+    "message": "Noch kein Konto bestätigt."
+  },
+  "independent": {
+    "message": "Unabhängiges Projekt. Kein Angebot der Universität Graz."
+  },
+  "choose_account": {
+    "message": "Konto auswählen"
+  },
+  "use_account": {
+    "message": "Dieses Konto verwenden"
+  },
+  "enabled": {
+    "message": "UniBird für dieses Konto einschalten"
+  },
+  "empty": {
+    "message": "Kein passendes IMAP-Konto gefunden. Richte zuerst dein Uni-Konto in Thunderbird ein."
+  },
+  "account_label": {
+    "message": "Uni-Konto"
+  },
+  "saved": {
+    "message": "Einstellung gespeichert."
+  },
+  "scope": {
+    "message": "UniBird schützt die Mailports der gewählten Servernamen. Weitere Konten an denselben Servern und Ports verwenden ebenfalls den Tunnel."
+  },
+  "off_warning": {
+    "message": "Wenn du UniBird hier ausschaltest oder das Add-on deaktivierst, verbindet Thunderbird wieder direkt."
+  },
+  "startup_guard": {
+    "message": "UniBird übernimmt den regelmäßigen Abruf alle fünf Minuten. Der automatische Thunderbird-Abruf dieses Kontos wird als Startsicherung ausgeschaltet."
+  },
+  "manual_login": {
+    "message": "Standardmäßig meldest du dich auf der Universitätsseite selbst an. UniBird liest und speichert dabei weder Kennwort noch Einmalcode."
+  },
+  "helper_help": {
+    "message": "Der Linux-Helfer benötigt openconnect und ocproxy (alternativ tunsocks). Die Installationsanleitung liegt dem Helferpaket bei."
+  },
+  "session_ended": {
+    "message": "Die Uni-Verbindung ist beendet. Melde dich erneut an, wenn du Uni-Mail verwenden möchtest."
+  },
+  "blocked": {
+    "message": "Die Uni-Verbindung fehlt; deine Nachricht bleibt mit Text und Anhängen geöffnet."
+  },
+  "gateway_error": {
+    "message": "Die Anmeldung konnte nicht abgeschlossen werden. Bitte versuche es erneut."
+  },
+  "login_cancelled": {
+    "message": "Die Anmeldung wurde abgebrochen."
+  },
+  "login_timeout": {
+    "message": "Die Anmeldung hat zu lange gedauert. Bitte versuche es erneut."
+  },
+  "tunnel_error": {
+    "message": "Der Mailserver wurde durch den Tunnel nicht erreicht. Bitte prüfe die Verbindung erneut."
+  },
+  "setup_error": {
+    "message": "Die Kontoeinstellung konnte nicht geprüft werden. Bitte wähle dein Konto erneut aus."
+  },
+  "stop_error": {
+    "message": "Der Helfer konnte den Tunnel noch nicht beenden. Uni-Mail bleibt gesperrt; bitte erneut trennen."
+  },
+  "unsafe_directory": {
+    "message": "Das Verzeichnis des Helfers ist für andere beschreibbar. Installationsprogramm erneut ausführen; es nennt das Verzeichnis."
+  },
+  "port_taken": {
+    "message": "Ein anderes Programm hat den Port des Tunnels belegt, bevor der Tunnel ihn nutzen konnte. Erneut verbinden; passiert das wieder, lauscht ein Programm auf diesem Rechner mit."
+  },
+  "status_error": {
+    "message": "Der Helfer antwortet gerade nicht. Uni-Mail bleibt bis zur erfolgreichen Prüfung gesperrt."
+  },
+  "rescan": {
+    "message": "Erneut suchen"
+  },
+  "auto_title": {
+    "message": "Automatisch anmelden"
+  },
+  "auto_warning": {
+    "message": "Achtung: Mit dieser Einstellung liegen Kennwort und zweiter Faktor auf demselben Gerät. Wer dieses Thunderbird-Profil nutzen kann (und bei 2FAuth deinen Zugang), meldet sich ohne weiteren Schritt als du an. Die Zwei-Faktor-Anmeldung schützt dich dann nicht mehr vor einem übernommenen Rechner. Empfohlen: ein Hauptpasswort in Thunderbird (Einstellungen, Datenschutz & Sicherheit). Lass die Einstellung aus, wenn du das nicht bewusst willst."
+  },
+  "auto_enable": {
+    "message": "Automatisch anmelden (Kennwort aus Thunderbird, Einmalcode von 2FAuth oder im Add-on berechnet)"
+  },
+  "twofa_base": {
+    "message": "Adresse deines 2FAuth-Servers (https)"
+  },
+  "twofa_token": {
+    "message": "Persönliches Zugriffstoken für 2FAuth (wird im Passwortspeicher abgelegt; leer lassen, um das hinterlegte zu behalten)"
+  },
+  "twofa_id": {
+    "message": "Nummer des Eintrags in 2FAuth"
+  },
+  "trust_label": {
+    "message": "Frage „Diesem Gerät vertrauen?“ beantworten mit"
+  },
+  "trust_no": {
+    "message": "Nein"
+  },
+  "trust_yes": {
+    "message": "Ja"
+  },
+  "auto_save": {
+    "message": "Automatische Anmeldung speichern"
+  },
+  "auto_token_long": {
+    "message": "Das Zugriffstoken ist länger als 4096 Zeichen. Bitte prüfe, ob es vollständig und nur einmal eingefügt wurde."
+  },
+  "auto_invalid": {
+    "message": "Bitte eine https-Adresse, das Zugriffstoken und die Nummer des Eintrags angeben."
+  },
+  "auto_permission": {
+    "message": "Ohne Zugriff auf deinen 2FAuth-Server bleibt die automatische Anmeldung aus."
+  },
+  "auto_login_refused": {
+    "message": "Die Universitätsseite hat die Anmeldung abgelehnt. Bitte melde dich im geöffneten Fenster selbst an."
+  },
+  "auto_no_password": {
+    "message": "Thunderbird hat kein gespeichertes Kennwort für dieses Konto. Bitte melde dich im geöffneten Fenster selbst an."
+  },
+  "auto_code_refused": {
+    "message": "Der Einmalcode wurde zweimal abgelehnt. Bitte melde dich im geöffneten Fenster selbst an."
+  },
+  "auto_page_changed": {
+    "message": "Die Anmeldeseite sieht anders aus als erwartet. UniBird füllt nichts aus; bitte melde dich im geöffneten Fenster selbst an."
+  },
+  "auto_code": {
+    "message": "Es war kein Einmalcode verfügbar. Bitte melde dich im geöffneten Fenster selbst an."
+  },
+  "auto_stopped": {
+    "message": "Die automatische Anmeldung wurde angehalten. Bitte melde dich im geöffneten Fenster selbst an."
+  },
+  "lang": {
+    "message": "de"
+  },
+  "auto_consent_label": {
+    "message": "Ich habe verstanden, dass Kennwort und zweiter Faktor dann auf diesem Gerät liegen."
+  },
+  "auto_consent": {
+    "message": "Bitte beim Einschalten bestätigen, dass du den Hinweis verstanden hast."
+  },
+  "otp_source": {
+    "message": "Quelle des Einmalcodes"
+  },
+  "otp_source_twofa": {
+    "message": "2FAuth-Server"
+  },
+  "otp_source_local": {
+    "message": "Im Add-on berechnen"
+  },
+  "otp_secret": {
+    "message": "Geheimnis für den Einmalcode (Base32 oder otpauth://-Adresse; wird im Passwortspeicher abgelegt und nicht mehr angezeigt)"
+  },
+  "otp_stored": {
+    "message": "Geheimnis hinterlegt. Zum Ersetzen ein neues eingeben und speichern."
+  },
+  "otp_missing": {
+    "message": "Kein Geheimnis hinterlegt."
+  },
+  "otp_delete": {
+    "message": "Geheimnis löschen"
+  },
+  "otp_invalid": {
+    "message": "Das Geheimnis ist ungültig. Erwartet wird Base32 oder eine otpauth://totp/-Adresse mit 6 oder 8 Stellen und SHA1, SHA256 oder SHA512."
+  },
+  "auto_code_refused_clock": {
+    "message": "Der berechnete Einmalcode wurde zweimal abgelehnt. Prüfe die Uhrzeit dieses Rechners (automatische Zeiteinstellung) und das hinterlegte Geheimnis. Bitte melde dich im geöffneten Fenster selbst an."
+  }
+}

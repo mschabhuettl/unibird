@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: MPL-2.0
+"use strict";
+var { ExtensionCommon } = ChromeUtils.importESModule("resource://gre/modules/ExtensionCommon.sys.mjs");
+var { MailServices } = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
+var { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+var { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+const PREF = "extensions.unibird.mapping";
+const pps = Cc["@mozilla.org/network/protocol-proxy-service;1"].getService(Ci.nsIProtocolProxyService);
+let mapping = null;
+let activePort = 0;
+let portRevision = 0;
+let filter = null;
+let pending = false;
+let queued = false;
+let deadSocket = null;
+let deadPort = 9;
+let university;
+let policy;
+// Experiments learn only whether the application shuts down, not whether the add-on is
+// removed or updated; the add-on manager tells both before this version shuts down.
+let removal = null;
+
+// Secrets of the automatic sign-in, each under its own entry of the password store:
+// "totp" (the secret for computed codes) and "twofa" (the 2FAuth access token).
+// Each has its own realm, so it can be counted without decrypting anything.
+const SECRET_ORIGIN = "chrome://unibird";
+const secretRealm = name => `UniBird ${name}`;
+
+function secretLogins(name) {
+  return Services.logins.searchLoginsAsync({ origin: SECRET_ORIGIN, httpRealm: secretRealm(name) });
+}
+
+// Thunderbird 162 removes logins asynchronously only; 140 ESR synchronously only.
+async function removeSecretLogins(name) {
+  for (const login of await secretLogins(name)) {
+    if (Services.logins.removeLoginAsync) await Services.logins.removeLoginAsync(login);
+    else Services.logins.removeLogin(login);
+  }
+}
+
+function proxy(port) {
+  return pps.newProxyInfo("socks", "127.0.0.1", port || deadPort, "", "",
+    Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST, 0, null);
+}
+
+function save() {
+  Services.prefs.setStringPref(PREF, JSON.stringify(mapping));
+  Services.prefs.savePrefFile(null);
+}
+
+function closeIncoming() {
+  if (!mapping) return;
+  for (const server of MailServices.accounts.allServers) {
+    if (mapping.rules.some(rule => rule.host === (server.hostName ?? server.hostname).toLowerCase())) {
+      server.closeCachedConnections();
+    }
+  }
+}
+
+// The guard is written back only to the account it was taken from, whatever its user or host
+// became. Thunderbird never hands out a removed account's key again, a removed server's key
+// after a restart.
+const holder = key => [...MailServices.accounts.accounts].find(account => account.incomingServer?.key === key)?.key;
+function ownServer(name) {
+  const key = name.split(".")[2];
+  const account = holder(key);
+  return Boolean(account) && mapping?.servers?.[key] === account;
+}
+
+function restore() {
+  if (!mapping?.guard) return;
+  for (const [name, value] of Object.entries(mapping.guard)) {
+    if (!ownServer(name)) continue;
+    if (value === null) Services.prefs.clearUserPref(name);
+    else Services.prefs.setBoolPref(name, value);
+  }
+}
+
+function protect(server) {
+  const guard = {};
+  for (const suffix of ["login_at_startup", "check_new_mail"]) {
+    const name = `mail.server.${server.key}.${suffix}`;
+    guard[name] = Services.prefs.prefHasUserValue(name) ? Services.prefs.getBoolPref(name) : null;
+    Services.prefs.setBoolPref(name, false);
+  }
+  return guard;
+}
+
+// The confirmed account keeps being followed whatever changes: its server, its identities or
+// its outgoing servers, so a changed endpoint is blocked at once. Only choosing an account needs
+// a university mail server and a university identity. Every endpoint that can be read is
+// returned; anything missing, invalid or failing is reported as error beside them, so the known
+// ones stay protected.
+function accountRules(accountId, confirmed = false) {
+  const account = MailServices.accounts.getAccount(accountId);
+  // The expected cases are named; any other failure of a read is no answer and goes up.
+  if (!account || !account.incomingServer || account.incomingServer.type !== "imap") throw new Error("account_missing");
+  const incoming = account.incomingServer;
+  const host = (incoming.hostName ?? incoming.hostname).toLowerCase();
+  const identities = [...account.identities].filter(identity => policy.isUniversity(identity.email, university.domain));
+  if (!confirmed && (!identities.length || !university.mailHosts.includes(host))) throw new Error("account_missing");
+  // tls: implicit TLS, for the probe; socket: the full setting (none, STARTTLS, TLS), for comparing.
+  const rules = [{ host, port: incoming.port, tls: incoming.socketType === 3, socket: incoming.socketType }];
+  // A confirmed account whose server moved off the list stays blocked; it can only be switched off.
+  let error = !identities.length ? "account_missing" : university.mailHosts.includes(host) ? null : "host_outside";
+  // Outgoing servers off the university list are no university endpoint: neither tunnelled
+  // nor blocked. The choice names those of university identities. Every identity's outgoing
+  // server on the list gets a rule, whatever its sender address.
+  const outside = [];
+  const direct = [];
+  const tunnelled = [];
+  for (const identity of account.identities) {
+    const own = identities.includes(identity);
+    let smtp = null;
+    try {
+      smtp = MailServices.outgoingServer.getServerByIdentity(identity)?.QueryInterface(Ci.nsISmtpServer);
+    } catch (failure) {
+      // Not an SMTP server; any other failure is no answer.
+      if (failure?.result !== Cr.NS_ERROR_NO_INTERFACE) throw failure;
+    }
+    if (!smtp) {
+      if (own) error = "smtp_missing";
+      continue;
+    }
+    if (!university.mailHosts.includes(smtp.hostname.toLowerCase())) {
+      if (own && !outside.includes(smtp.hostname.toLowerCase())) outside.push(smtp.hostname.toLowerCase());
+      if (own) direct.push(identity.key);
+      continue;
+    }
+    rules.push({ host: smtp.hostname.toLowerCase(), port: smtp.port || (smtp.socketType === 3 ? 465 : 587),
+      tls: smtp.socketType === 3, socket: smtp.socketType });
+    tunnelled.push(identity.key);
+  }
+  const valid = rules.filter(validRule);
+  if (valid.length !== rules.length) error = "invalid_server";
+  return { incoming, rules: unique(valid), error, outside, direct, tunnelled };
+}
+
+function validRule(rule) {
+  return typeof rule?.host === "string" && rule.host !== "" && Number.isInteger(rule.port) && rule.port >= 1 && rule.port <= 65535;
+}
+
+// An endpoint is its host, port and connection security; several identities may share one.
+// A rule stored before the full setting was recorded is compared by its implicit TLS.
+const sameRule = (rule, other) => rule.host === other.host && rule.port === other.port &&
+  (rule.socket === undefined || other.socket === undefined ? rule.tls === other.tls : rule.socket === other.socket);
+const unique = rules => rules.filter((rule, index) => rules.findIndex(other => sameRule(rule, other)) === index);
+
+// A stored mapping is used only in its exact shape; anything else counts as none.
+function readMapping() {
+  let value;
+  try {
+    value = JSON.parse(Services.prefs.getStringPref(PREF, "null"));
+  } catch (_) {
+    return null;
+  }
+  const guard = value?.guard ?? {};
+  const servers = value?.servers ?? {};
+  // A mapping stored without the field counts as nothing to confirm again.
+  const reconfirm = value?.reconfirm ?? false;
+  const shaped = value !== null && typeof value === "object" && Array.isArray(value.rules) && value.rules.every(validRule) &&
+    (value.accountId === null || typeof value.accountId === "string") && typeof value.enabled === "boolean" &&
+    typeof reconfirm === "boolean" &&
+    typeof guard === "object" && guard !== null && Object.values(guard).every(item => item === null || typeof item === "boolean") &&
+    typeof servers === "object" && servers !== null && Object.values(servers).every(item => typeof item === "string");
+  return shaped ? { ...value, guard, servers, reconfirm } : null;
+}
+
+function validateMapping() {
+  if (!mapping?.accountId) return false;
+  try {
+    const current = accountRules(mapping.accountId, true);
+    // The confirmation covers the endpoints the account had then. One it no longer uses stays
+    // covered; one it gains is blocked, and stays so across restarts, until it is confirmed again.
+    // A rule stored without the full connection security takes it from its endpoint now.
+    let filled = false;
+    for (const rule of mapping.rules.filter(item => item.socket === undefined)) {
+      const match = current.rules.find(other => sameRule(rule, other));
+      if (match) { rule.socket = match.socket; filled = true; }
+    }
+    if (filled) save();
+    const added = current.rules.filter(rule => !mapping.rules.some(other => sameRule(rule, other)));
+    if (added.length) {
+      mapping.rules = [...mapping.rules, ...added];
+      mapping.reconfirm = true;
+      activePort = 0;
+      portRevision++;
+      // Closed first: a save that fails leaves no connection open.
+      closeIncoming();
+      save();
+      return false;
+    }
+    if (current.error || mapping.reconfirm) {
+      activePort = 0;
+      portRevision++;
+      return false;
+    }
+    return true;
+  } catch (error) {
+    // An account that is gone is expected; any other failure leaves the check pending.
+    if (error?.message !== "account_missing") pending = true;
+    activePort = 0;
+    portRevision++;
+    return false;
+  }
+}
+
+function protectCandidates() {
+  // A confirmed account that no longer exists protects nothing, and its "off" counts no more:
+  // the candidates are blocked again.
+  if (mapping?.accountId && MailServices.accounts.getAccount(mapping.accountId)) return;
+  const rules = [...(mapping?.rules || [])];
+  const found = [];
+  for (const account of MailServices.accounts.accounts) {
+    try {
+      found.push({ ...accountRules(account.key), account: account.key });
+    } catch (error) {
+      // Not a university IMAP account; any other failure leaves the check pending.
+      if (error?.message !== "account_missing") pending = true;
+    }
+  }
+  // Guard entries are kept only for servers still found. A server that is no longer one gets
+  // its values back, if it is the server they came from and the switched-off value is still there.
+  const keys = found.map(current => `mail.server.${current.incoming.key}.`);
+  const guard = {};
+  const servers = {};
+  for (const [name, value] of Object.entries(mapping?.guard || {})) {
+    // A key that another server holds now is guarded afresh below.
+    if (keys.some(key => name.startsWith(key)) && ownServer(name)) {
+      guard[name] = value;
+      const key = name.split(".")[2];
+      if (mapping.servers?.[key]) servers[key] = mapping.servers[key];
+    } else if (ownServer(name) && Services.prefs.prefHasUserValue(name) && Services.prefs.getBoolPref(name) === false) {
+      if (value === null) Services.prefs.clearUserPref(name);
+      else Services.prefs.setBoolPref(name, value);
+    }
+  }
+  for (const current of found) {
+    rules.push(...current.rules);
+    if (!Object.hasOwn(guard, `mail.server.${current.incoming.key}.login_at_startup`)) {
+      Object.assign(guard, protect(current.incoming));
+      servers[current.incoming.key] = current.account;
+    }
+  }
+  // A stored mapping is replaced even without rules, so its dropped guard entries are gone.
+  if (rules.length || mapping) {
+    mapping = { accountId: null, enabled: true, guard, servers, reconfirm: false, rules: unique(rules) };
+    // Closed first: a save that fails leaves no connection open.
+    closeIncoming();
+    save();
+  }
+}
+
+// The pending check: the flag goes first, so a change reported meanwhile is not lost, and
+// comes back if the check fails.
+function check() {
+  pending = false;
+  try {
+    protectCandidates();
+    validateMapping();
+  } catch (error) {
+    pending = true;
+    throw error;
+  }
+}
+const preferenceObserver = {
+  observe(_subject, _topic, name) {
+    // mail.smtp.defaultserver: the outgoing server of an identity without its own;
+    // mail.accountmanager.accounts and mail.smtpservers: accounts and outgoing servers added or removed.
+    if (/\.(hostname|port|socketType|try_ssl|smtpServer|identities|server|useremail|defaultserver|accounts|smtpservers|type)$/.test(name)) {
+      // Thunderbird writes some prefs before it holds the change (an account's identities):
+      // checked now, by the filter before its next decision, and right after. The flag stands
+      // before anything can fail, and this check leaves it, as the change may not be held yet.
+      pending = true;
+      if (!queued) {
+        queued = true;
+        // A check that cannot be queued leaves the way open for the next change.
+        try {
+          Services.tm.dispatchToMainThread(() => {
+            queued = false;
+            // Not after shutdown: a removal has just cleared the mapping. Always otherwise: the filter
+            // may have checked before Thunderbird held the change.
+            try {
+              if (filter) check();
+            } catch (_) { /* The flag stands: the filter checks before its next decision. */ }
+          });
+        } catch (_) {
+          queued = false;
+        }
+      }
+      protectCandidates();
+      validateMapping();
+    }
+  },
+};
+
+// Thunderbird writes an account's server pref before the account holds the server, so a new
+// account is not yet seen from the pref observer; it is seen once its server is loaded.
+const serverListener = {
+  QueryInterface: ChromeUtils.generateQI(["nsIIncomingServerListener"]),
+  onServerLoaded() {
+    pending = true;
+    protectCandidates();
+    validateMapping();
+  },
+  onServerUnloaded() {},
+  onServerChanged() {},
+};
+
+function register() {
+  if (filter) return;
+  // The dead port stays bound by the add-on for its lifetime, so no other local process
+  // can listen there; every connection is taken and closed at once.
+  deadSocket = Cc["@mozilla.org/network/server-socket;1"].createInstance(Ci.nsIServerSocket);
+  deadSocket.init(-1, true, -1);
+  deadSocket.asyncListen({
+    onSocketAccepted(_server, transport) { transport.close(Cr.NS_OK); },
+    onStopListening() {},
+  });
+  deadPort = deadSocket.port;
+  filter = {
+    QueryInterface: ChromeUtils.generateQI(["nsIProtocolProxyChannelFilter"]),
+    applyFilter(channel, supplied, callback) {
+      let result = supplied;
+      try {
+        const uri = channel.URI;
+        const port = uri.port === -1 ? Services.io.getProtocolHandler(uri.scheme).defaultPort : uri.port;
+        // Thunderbird writes an added identity's or account's prefs before it holds the change: a
+        // check left pending by such a pref runs here first, once, so nothing is decided on the
+        // state before it. If it fails, university hosts are blocked.
+        // While a check is queued, before every decision: Thunderbird may hold the change only now.
+        if (pending || queued) {
+          let failed = false;
+          try {
+            check();
+          } catch (_) {
+            failed = true;
+          }
+          // A check that failed, by a throw or a read it caught, leaves the flag: university hosts
+          // stay blocked.
+          if ((failed || pending) && university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
+        }
+        if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {
+          result = proxy(activePort);
+        }
+      } catch (_) {
+        // Fail closed for the mapped host, and for any channel whose host cannot be read; this
+        // branch itself cannot fail open.
+        try {
+          let host = null;
+          try { host = channel.URI.asciiHost.toLowerCase(); } catch (_unknown) { /* Unknown host. */ }
+          result = host === null || university.mailHosts.includes(host) || (mapping?.enabled && mapping.rules.some(rule => rule.host === host)) ? proxy(0) : supplied;
+        } catch (_failed) {
+          result = proxy(0);
+        }
+      }
+      callback.onProxyFilterResult(result);
+    },
+  };
+  pps.registerChannelFilter(filter, 0xffffffff);
+}
+
+function probe(rule, port) {
+  return new Promise(resolve => {
+    let input, transport;
+    const finish = success => {
+      clearTimeout(timer);
+      try { input?.close(); transport?.close(Cr.NS_OK); } catch (_) { /* Already closed. */ }
+      resolve(success);
+    };
+    const timer = setTimeout(() => finish(false), 4000);
+    try {
+      const service = Cc["@mozilla.org/network/socket-transport-service;1"].getService(Ci.nsISocketTransportService);
+      transport = service.createTransport(rule.tls ? ["ssl"] : [], rule.host, rule.port, proxy(port), null);
+      input = transport.openInputStream(0, 0, 0).QueryInterface(Ci.nsIAsyncInputStream);
+      const reader = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);
+      reader.init(input);
+      // Only the mail server's IMAP greeting counts, not any byte from whatever listens on the
+      // port. It may arrive in parts: it is decided on its complete first line, which must start
+      // with it. The end of the stream before that, or 512 bytes without a line end, is none.
+      let greeting = "";
+      const wait = () => input.asyncWait({ onInputStreamReady() {
+        try {
+          const available = input.available();
+          if (!available) { finish(false); return; }
+          greeting += reader.read(Math.min(available, 512 - greeting.length));
+          if (greeting.includes("\n")) finish(/^\* (OK|PREAUTH)\b/i.test(greeting));
+          else if (greeting.length >= 512) finish(false);
+          else wait();
+        } catch (_) { finish(false); }
+      } }, 0, 0, Services.tm.currentThread);
+      wait();
+    } catch (_) { finish(false); }
+  });
+}
+
+var unibird = class extends ExtensionCommon.ExtensionAPI {
+  onStartup() {
+    university = UNIVERSITY;
+    policy = Policy;
+    // The filter stands first; a stored mapping that cannot be read counts as none, so all
+    // university accounts are blocked again until one is confirmed.
+    register();
+    mapping = readMapping();
+    // A guard stored before its accounts were recorded: the confirmed account's own server is
+    // known as long as the account exists. Others cannot be told from a later account's.
+    const confirmed = mapping?.accountId && MailServices.accounts.getAccount(mapping.accountId)?.incomingServer;
+    const own = confirmed && `mail.server.${confirmed.key}.`;
+    let recorded = false;
+    if (own && mapping.servers[confirmed.key] !== mapping.accountId && Object.keys(mapping.guard).some(name => name.startsWith(own))) {
+      mapping.servers[confirmed.key] = mapping.accountId;
+      recorded = true;
+    }
+    // Entries recorded with type, user and host (an earlier format) belong to the account whose
+    // server still matches them.
+    for (const [key, value] of Object.entries(mapping?.servers || {})) {
+      const server = holder(key) && MailServices.accounts.getAccount(holder(key)).incomingServer;
+      if (server && value === `${server.type}://${server.username}@${(server.hostName ?? server.hostname).toLowerCase()}`) {
+        mapping.servers[key] = holder(key);
+        recorded = true;
+      }
+    }
+    if (recorded) save();
+    protectCandidates();
+    Services.prefs.addObserver("mail.", preferenceObserver);
+    MailServices.accounts.addIncomingServerListener(serverListener);
+    const id = this.extension.id;
+    removal = { uninstalling: false, updating: false,
+      onInstalling(addon) { if (addon.id === id) removal.updating = true; },
+      onUninstalling(addon) { if (addon.id === id) removal.uninstalling = true; },
+      // Also a failed update ends with this.
+      onOperationCancelled(addon) { if (addon.id === id) removal.uninstalling = removal.updating = false; } };
+    AddonManager.addAddonListener(removal);
+    if (mapping?.enabled) {
+      validateMapping();
+      for (const name of Object.keys(mapping.guard || {})) Services.prefs.setBoolPref(name, false);
+    }
+  }
+  onShutdown(isAppShutdown) {
+    Services.prefs.removeObserver("mail.", preferenceObserver);
+    MailServices.accounts.removeIncomingServerListener(serverListener);
+    activePort = 0;
+    portRevision++;
+    closeIncoming();
+    if (filter) pps.unregisterChannelFilter(filter);
+    filter = null;
+    pending = false;
+    queued = false;
+    deadSocket?.close();
+    deadSocket = null;
+    // On an update the guard stays on, so Thunderbird does not fetch mail directly in the
+    // gap before the new version has registered its filter; the new version keeps it.
+    if (!isAppShutdown && !removal.updating) restore();
+    // Experiment scripts are cached; a new version must not run the old code.
+    if (!isAppShutdown) Services.obs.notifyObservers(null, "startupcache-invalidate");
+    AddonManager.removeAddonListener(removal);
+    if (removal.uninstalling) {
+      Services.prefs.clearUserPref(PREF);
+      Services.prefs.savePrefFile(null);
+      // The secrets of the automatic sign-in go with the add-on.
+      for (const name of ["totp", "twofa"]) removeSecretLogins(name).catch(() => {});
+    }
+    removal = null;
+  }
+  getAPI() {
+    return { unibird: {
+      // University accounts: IMAP on a university mail server with a university identity.
+      async candidates() {
+        const list = [];
+        for (const account of MailServices.accounts.accounts) {
+          try {
+            // The confirmed account stays listed after its server moved, so it can be switched
+            // off or confirmed again.
+            const confirmed = account.key === mapping?.accountId;
+            const { incoming, error, outside, direct, tunnelled } = accountRules(account.key, confirmed);
+            // A configuration error hides a new candidate; the confirmed account stays, to be switched off.
+            if (error && !confirmed) continue;
+            // reconfirm: the confirmed account gained an endpoint and is blocked until confirmed again;
+            // offered only where confirming works and applies (no error, switched on).
+            list.push({ id: account.key, name: incoming.prettyName, host: (incoming.hostName ?? incoming.hostname).toLowerCase(), outside, error,
+              reconfirm: confirmed && mapping.reconfirm && !error && mapping.enabled,
+              // direct: a university identity sending through an outgoing server off the list.
+              // tunnelled: sends through an outgoing server on the list, so through the tunnel.
+              identities: [...account.identities].map(identity => ({ id: identity.key, email: identity.email, direct: direct.includes(identity.key),
+                tunnelled: tunnelled.includes(identity.key) })) });
+          } catch (_) { /* Not a university account. */ }
+        }
+        return list;
+      },
+      async inspect() {
+        return { mapping, valid: validateMapping() };
+      },
+      async choose(accountId, enabled) {
+        const { incoming, rules, error } = accountRules(accountId, accountId === mapping?.accountId);
+        if (error && enabled) throw new Error(error);
+        activePort = 0;
+        portRevision++;
+        closeIncoming();
+        restore();
+        mapping = { accountId, rules, enabled, guard: enabled ? protect(incoming) : {},
+          servers: enabled ? { [incoming.key]: accountId } : {}, reconfirm: false };
+        save();
+        closeIncoming();
+      },
+      async setPort(port) {
+        const revision = ++portRevision;
+        if (port !== activePort) activePort = 0;
+        if (port && (!mapping?.enabled || !validateMapping())) return false;
+        if (port && !await probe(mapping.rules[0], port)) {
+          if (revision !== portRevision) return false;
+          activePort = 0;
+          closeIncoming();
+          return false;
+        }
+        if (revision !== portRevision) return false;
+        activePort = port;
+        if (!port) closeIncoming();
+        return Boolean(port);
+      },
+      // Optional automatic sign-in only: the stored password of the confirmed account.
+      async password() {
+        if (!mapping?.enabled || !validateMapping()) return null;
+        const server = MailServices.accounts.getAccount(mapping.accountId).incomingServer;
+        const origin = `${server.type}://${server.hostName ?? server.hostname}`;
+        const logins = await Services.logins.searchLoginsAsync({ origin, httpRealm: origin });
+        return logins.find(login => login.username === server.username)?.password || null;
+      },
+      // Secrets live only in the password store; never in prefs or extension storage.
+      async setSecret(name, value) {
+        await removeSecretLogins(name);
+        const login = Cc["@mozilla.org/login-manager/loginInfo;1"].createInstance(Ci.nsILoginInfo);
+        login.init(SECRET_ORIGIN, null, secretRealm(name), name, value, "", "");
+        await Services.logins.addLoginAsync(login);
+      },
+      async secret(name) {
+        return (await secretLogins(name))[0]?.password || null;
+      },
+      // Counting does not decrypt, so it never asks for the Primary Password.
+      async hasSecret(name) {
+        const count = Services.logins.countLoginsAsync ? await Services.logins.countLoginsAsync(SECRET_ORIGIN, "", secretRealm(name)) :
+          Services.logins.countLogins(SECRET_ORIGIN, "", secretRealm(name));
+        return count > 0;
+      },
+      async removeSecret(name) {
+        await removeSecretLogins(name);
+      },
+      async checkMail() {
+        if (activePort && mapping?.enabled && validateMapping()) {
+          MailServices.accounts.getAccount(mapping.accountId).incomingServer.performBiff(null);
+        }
+      },
+    } };
+  }
+};

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>UniBird</title><link rel="stylesheet" href="style.css"><body>
+<h1><img src="icons/bird.svg" alt="">UniBird</h1>
+<main><p data-i18n="manual_login"></p><form id="choice">
+<label for="accounts" data-i18n="account_label"></label><select id="accounts" required></select>
+<label><input type="checkbox" id="enabled" checked><span data-i18n="enabled"></span></label>
+<button type="submit" data-i18n="use_account"></button></form><p id="empty" data-i18n="empty" hidden></p>
+<p data-i18n="scope"></p><p data-i18n="startup_guard"></p><p data-i18n="off_warning"></p><p data-i18n="helper_help"></p>
+<button data-action="guide" data-i18n="guide"></button><button data-action="rescan" data-i18n="rescan"></button><button data-action="webmail" data-i18n="webmail"></button>
+<form id="auto"><h2 data-i18n="auto_title"></h2><p class="warning" data-i18n="auto_warning"></p>
+<label><input type="checkbox" id="autoLogin"><span data-i18n="auto_enable"></span></label>
+<label><input type="checkbox" id="autoConsent"><span data-i18n="auto_consent_label"></span></label>
+<label for="otpSource" data-i18n="otp_source"></label><select id="otpSource"><option value="twofa" data-i18n="otp_source_twofa"></option><option value="local" data-i18n="otp_source_local"></option></select>
+<label for="twofaBase" data-i18n="twofa_base"></label><input id="twofaBase" type="url" placeholder="https://2fauth.example.org" autocomplete="off">
+<label for="twofaToken" data-i18n="twofa_token"></label><input id="twofaToken" type="password" autocomplete="off">
+<label for="twofaId" data-i18n="twofa_id"></label><input id="twofaId" type="number" min="1" step="1" autocomplete="off">
+<label for="otpSecret" data-i18n="otp_secret"></label><input id="otpSecret" type="password" autocomplete="off" spellcheck="false">
+<p id="otpStatus" role="status"></p><button type="button" id="otpDelete" data-i18n="otp_delete" hidden></button>
+<label for="trustDevice" data-i18n="trust_label"></label><select id="trustDevice"><option value="no" data-i18n="trust_no"></option><option value="yes" data-i18n="trust_yes"></option></select>
+<button type="submit" data-i18n="auto_save"></button></form></main><p id="error" role="status"></p><footer data-i18n="independent"></footer><script src="university.js"></script><script src="policy.js"></script><script src="totp.js"></script><script src="autologin.js"></script><script src="ui.js"></script></body></html>

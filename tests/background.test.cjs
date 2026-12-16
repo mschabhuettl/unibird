@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: MPL-2.0
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const tick = () => new Promise(resolve => setImmediate(resolve));
+function fixture({ stored = { selected: "account1", enabled: true }, noHelper = false, hooks: preset = {} } = {}) {
+  const listeners = {};
+  const event = name => ({ addListener: fn => { listeners[name] = fn; } });
+  const counters = { native: 0, notices: 0, dialogs: 0, starts: 0, signIns: 0, ports: [], drivers: [], messages: [], chosen: [], saved: [], alarms: [] };
+  let signInResult = null;
+  let accountList = null;
+  let status = { running: false, port: null, expires: null, missing: [] };
+  let reachable = true;
+  let noticeFailure = false;
+  let statusFailure = false;
+  const hooks = { ...preset };
+  const account = { id: "account1", type: "imap", identities: [{ id: "uni", email: "test@edu.uni-graz.at", tunnelled: true }, { id: "alias", email: "test@private.test", tunnelled: false },
+    { id: "relay", email: "relay@private.test", tunnelled: true }] };
+  accountList = [account];
+  const browser = {
+    i18n: { getMessage: key => key },
+    runtime: { sendNativeMessage: async (_, message) => { counters.native++; counters.messages.push(message); if (noHelper) throw new Error("No such native application at.unibird.vpn"); if (statusFailure && message.action === "status") throw new Error("unavailable"); if (hooks.status && message.action === "status") { const answer = hooks.status(); if (answer) return answer; } if (message.action === "start") counters.starts++; return status; },
+      getPlatformInfo: async () => ({ os: "linux" }), onMessage: event("message"), onInstalled: event("installed"), onConnect: event("connect") },
+    webRequest: { onBeforeSendHeaders: event("headers") },
+    accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
+    unibird: { inspect: async () => ({ mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true }), hasSecret: async () => true,
+      candidates: async () => accountList.filter(item => item.identities.some(identity => identity.email.endsWith("@edu.uni-graz.at"))),
+      setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async () => {} },
+    windows: { create: async () => { counters.dialogs++; }, remove: async () => {} },
+    notifications: { create: async () => { counters.notices++; if (noticeFailure) throw new Error("desktop_unavailable"); } },
+    compose: { onBeforeSend: event("send") },
+    storage: { local: { get: async () => { const value = stored; if (hooks.get) { const hook = hooks.get; hooks.get = null; await hook(); } return value; }, set: async values => { if (hooks.refuseSet) throw new Error("storage refused"); counters.saved.push(values); } } },
+    alarms: { onAlarm: event("alarm"), create: async name => { counters.alarms.push(name); } },
+  };
+  const clock = { offset: 0 };
+  class FixtureDate extends Date { static now() { return Date.now() + clock.offset; } }
+  const context = vm.createContext({ Date: FixtureDate, browser, window: { location: { href: "moz-extension://fixture/background.html" } },
+    setTimeout: (callback, ms) => { const timer = setTimeout(callback, ms); timer.unref(); return timer; },
+    clearTimeout, console, crypto: globalThis.crypto, AbortController, AbortSignal, URL, Gateway: { signIn: async (_window, signal, driver) => { counters.signIns++; counters.drivers.push(driver); if (signInResult) return signInResult(); return new Promise((resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("login_cancelled"))); }); } } });
+  for (const file of ["university.js", "policy.js", "autologin.js", "background.js"]) vm.runInContext(fs.readFileSync(`addon/${file}`, "utf8"), context);
+  // An options page's port: lock and unlock as the page sends them, close as the page closing.
+  const page = (name = "settings") => {
+    const handlers = { message: [], disconnect: [] }, received = [];
+    const port = { name, postMessage: value => received.push(value),
+      onMessage: { addListener: fn => handlers.message.push(fn) }, onDisconnect: { addListener: fn => handlers.disconnect.push(fn) } };
+    listeners.connect(port);
+    let request = 0;
+    return { received,
+      lock: async () => { const id = ++request; handlers.message.forEach(fn => fn({ lock: id })); while (!received.some(item => item.locked === id)) await new Promise(resolve => setTimeout(resolve, 1)); return id; },
+      ask: () => { const id = ++request; handlers.message.forEach(fn => fn({ lock: id })); return id; },
+      unlock: id => handlers.message.forEach(fn => fn({ unlock: id })),
+      close: () => handlers.disconnect.forEach(fn => fn()) };
+  };
+  return { browser, page, run: code => vm.runInContext(code, context), clock, listeners, counters, account, requestConnection: () => vm.runInContext("intent(true)", context), setStatus: value => { status = value; }, setReachable: value => { reachable = value; }, failNotices: () => { noticeFailure = true; }, failStatus: value => { statusFailure = value; }, signInWith: fn => { signInResult = fn; }, removeAccount: () => { accountList = []; }, hooks, store: value => { stored = value; } };
+}
+test("other identities never query native helper; mapped sending cancels without touching message", async () => {
+  const f = fixture();
+  await tick();
+  const count = f.counters.native;
+  await f.listeners.send({}, { identityId: "private" });
+  await f.listeners.send({}, { identityId: "alias" });
+  assert.equal(f.counters.native, count);
+  assert.equal(f.counters.dialogs, 0);
+  const details = { identityId: "uni", plainTextBody: "body", attachments: ["attachment"] };
+  assert.equal((await f.listeners.send({}, details)).cancel, true);
+  assert.equal(details.plainTextBody, "body");
+  assert.deepEqual(details.attachments, ["attachment"]);
+  assert.equal(f.counters.dialogs, 1);
+  // Another address sending through the university host goes through the tunnel as well.
+  assert.equal((await f.listeners.send({}, { identityId: "relay" })).cancel, true);
+  assert.equal(f.counters.dialogs, 2);
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 10000, missing: [] });
+  assert.equal((await f.listeners.send({}, details)).cancel, undefined);
+  assert.equal(f.counters.dialogs, 2);
+});
+test("connected requires probe, session loss notifies once and never signs in automatically", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 10000, missing: [] });
+  f.setReachable(false);
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "error");
+  f.setReachable(true);
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  f.failNotices();
+  f.setStatus({ running: false, port: null, expires: null, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "expired");
+  await f.listeners.message({ action: "refresh" });
+  assert.equal(f.counters.notices, 1);
+  assert.equal(f.counters.starts, 0);
+  assert.equal(f.counters.ports.at(-1), 0);
+});
+test("repeated connect clicks share one sign-in; disconnect cancels it", async () => {
+  const f = fixture();
+  await tick();
+  await Promise.all([f.listeners.message({ action: "connect" }), f.listeners.message({ action: "connect" })]);
+  await tick();
+  assert.equal(f.counters.signIns, 1);
+  await f.listeners.message({ action: "disconnect" });
+  await tick();
+  assert.equal(f.counters.starts, 0);
+  assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected");
+});
+test("failed stop never re-adopts a running tunnel", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: null, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  await f.listeners.message({ action: "disconnect" });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "error");
+  assert.equal((await f.listeners.message({ action: "view" })).stopPending, true);
+  assert.equal(f.counters.ports.at(-1), 0);
+  f.setStatus({ running: false, port: null, expires: null, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.message({ action: "view" })).stopPending, false);
+});
+test("transient helper failure is not reported as session expiry", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: null, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  f.failStatus(true);
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "error");
+  assert.equal(f.counters.notices, 0);
+  f.failStatus(false);
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  assert.equal(f.counters.notices, 0);
+});
+
+test("every helper request names this profile; another profile's tunnel is never used, stopped or replaced", async () => {
+  const f = fixture();
+  await tick();
+  f.setStatus({ running: true, port: null, expires: null, missing: [], foreign: true });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "in_use");
+  await f.requestConnection();
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "in_use");
+  await f.listeners.message({ action: "connect" });
+  await tick();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "in_use");
+  assert.equal(f.counters.signIns, 0, "no sign-in while another profile holds the tunnel");
+  assert.equal(f.counters.starts, 0);
+  assert.equal(f.counters.messages.filter(message => message.action === "stop").length, 0);
+  assert.ok(f.counters.ports.every(port => port === 0));
+  const owners = new Set(f.counters.messages.map(message => message.owner));
+  assert.equal(owners.size, 1);
+  assert.match([...owners][0], /^[0-9a-f]{32}$/);
+});
+
+const twofa = { base: "https://2fa.test", token: "fixture-token", id: 1 };
+const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+test("automatic sign-in off: no driver, and an ended session is not renewed", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: false, twofa } });
+  await tick();
+  f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: null, missing: [] }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal(f.counters.drivers.length, 1);
+  assert.equal(f.counters.drivers[0], null);
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+  f.setStatus({ running: false, port: null, expires: null, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "expired");
+  await settle();
+  assert.equal(f.counters.signIns, 1);
+});
+test("automatic sign-in on: a driver is used, an ended session is renewed once, a failed renewal waits for the user", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa } });
+  await tick();
+  f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: null, missing: [] }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal(typeof f.counters.drivers[0]?.visit, "function");
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+  // Session ends; the renewal itself fails.
+  f.setStatus({ running: false, port: null, expires: null, missing: [] });
+  f.signInWith(async () => { throw new Error("login_cancelled"); });
+  await f.listeners.message({ action: "refresh" });
+  await settle();
+  assert.equal(f.counters.signIns, 2);
+  assert.equal(f.counters.notices, 1);
+  assert.equal((await f.listeners.message({ action: "view" })).key, "error");
+  await f.listeners.message({ action: "refresh" });
+  await settle();
+  assert.equal(f.counters.signIns, 2);
+});
+test("automatic renewal: at most two in a row for sessions that do not hold; an adopted tunnel is renewed too", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa, wantConnection: true } });
+  // A tunnel from before the restart is adopted, then ends.
+  f.setStatus({ running: true, port: 1080, expires: null, missing: [] });
+  await settle();
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: null, missing: [] }); return "session"; });
+  for (let round = 0; round < 3; round++) {
+    f.setStatus({ running: false, port: null, expires: null, missing: [] });
+    await f.listeners.message({ action: "refresh" });
+    await settle();
+  }
+  assert.equal(f.counters.signIns, 2);
+  assert.equal((await f.listeners.message({ action: "view" })).key, "expired");
+  // The user acting resets the limit.
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal(f.counters.signIns, 3);
+});
+test("the mapped account removed: Konto fehlt, mail blocked, sending not interfered with", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: null, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  f.removeAccount();
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "account_missing");
+  assert.equal(f.counters.ports.at(-1), 0);
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.address, undefined);
+  assert.deepEqual([...view.candidates], []);
+});
+test("no helper installed: choosing the account shows Helfer fehlt, not a stop error", async () => {
+  const f = fixture({ noHelper: true });
+  await tick();
+  assert.equal((await f.listeners.message({ action: "choose", accountId: "account1", enabled: true })).key, "helper_missing");
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.key, "helper_missing");
+  assert.equal(view.stopPending, false);
+  assert.equal(view.error, null);
+  assert.equal(f.counters.ports.at(-1), 0);
+});
+test("a disconnect while an ended session is being handled wins over the automatic renewal", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa } });
+  await tick();
+  f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: null, missing: [] }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  f.setStatus({ running: false, port: null, expires: null, missing: [] });
+  const refresh = f.listeners.message({ action: "refresh" });
+  for (let i = 0; i < 500 && f.counters.notices === 0; i++) await Promise.resolve();
+  assert.equal(f.counters.notices, 1);
+  await f.listeners.message({ action: "disconnect" });
+  await refresh;
+  await settle();
+  assert.equal(f.counters.signIns, 1);
+  assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected");
+});
+test("a tunnel past its expiry counts as ended: Sitzung abgelaufen, mail blocked, one notice", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 10000, missing: [] });
+  f.setReachable(true);
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  f.setStatus({ running: true, port: 1080, expires: Date.now() - 1000, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "expired");
+  assert.equal(f.counters.ports.at(-1), 0);
+  assert.equal(f.counters.notices, 1);
+  assert.equal(f.counters.signIns, 0);
+});
+test("the regular check asks the helper only; a real probe at connecting, after errors and every 10 minutes", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 3600000, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  const probes = () => f.counters.ports.filter(port => port === 1080).length;
+  assert.equal(probes(), 1);
+  for (let i = 0; i < 5; i++) {
+    f.clock.offset += 30000;
+    assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  }
+  assert.equal(probes(), 1, "no probe in the regular 10 s check");
+  f.clock.offset += 10 * 60000;
+  await f.listeners.message({ action: "refresh" });
+  assert.equal(probes(), 2, "a probe after 10 minutes");
+  f.setReachable(false);
+  f.clock.offset += 10 * 60000;
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "error");
+  f.setReachable(true);
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  assert.equal(probes(), 4, "after an error the next check probes again");
+});
+test("after a restart a tunnel that no longer runs is simply disconnected: no notice, no automatic sign-in", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa, wantConnection: true } });
+  await settle();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected");
+  assert.equal(f.counters.notices, 0);
+  assert.equal(f.counters.signIns, 0);
+});
+test("an error answer of the helper is a status error, not a missing helper", async () => {
+  const f = fixture();
+  await tick();
+  f.setStatus({ error: "invalid_message" });
+  const view = await f.listeners.message({ action: "refresh" });
+  assert.equal(view.key, "error");
+  assert.equal(view.error, "status_error");
+});
+test("a tunnel that is still starting has no port: nothing is mapped until the helper names one", async () => {
+  const f = fixture();
+  await tick();
+  const starting = { running: true, starting: true, port: null, expires: null, missing: [] };
+  f.signInWith(async () => { f.setStatus(starting); return "session"; });
+  const connecting = f.listeners.message({ action: "connect" });
+  await settle();
+  // A status check meanwhile neither fails nor maps anything.
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "signing_in");
+  assert.deepEqual(f.counters.ports.filter(Boolean), []);
+  f.setStatus({ running: true, starting: false, port: 1080, expires: Date.now() + 3600000, missing: [] });
+  await connecting;
+  // The sign-in asks the helper once a second.
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  await settle();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+  assert.deepEqual([...new Set(f.counters.ports.filter(Boolean))], [1080]);
+});
+
+test("a settings change stops the running automatic sign-in", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa } });
+  await tick();
+  f.listeners.message({ action: "connect" });
+  await settle();
+  const driver = f.counters.drivers[0];
+  assert.ok(driver && !driver.stopped);
+  await f.listeners.message({ action: "settings" });
+  assert.equal(driver.stopped, true, "the sign-in went on with the old settings");
+});
+test("one error answer of the helper passes: the next good answer clears it", async () => {
+  const f = fixture();
+  await tick();
+  f.setStatus({ error: "invalid_message" });
+  assert.equal((await f.listeners.message({ action: "refresh" })).error, "status_error");
+  f.setStatus({ running: false, starting: false, port: null, expires: null, missing: [] });
+  const view = await f.listeners.message({ action: "refresh" });
+  assert.deepEqual([view.key, view.error], ["disconnected", null]);
+});
+test("the helper is asked every 10 s only while a connection is wanted; otherwise once a minute", async () => {
+  const f = fixture();
+  await settle();
+  const asked = () => f.counters.messages.filter(message => message.action === "status").length;
+  const tick10 = async () => { f.clock.offset += 10000; await f.listeners.alarm({ name: "status" }); await settle(); };
+  let before = asked();
+  for (let round = 0; round < 6; round++) await tick10();
+  assert.equal(asked() - before, 1, "an idle profile asked more than once a minute");
+  await f.requestConnection();
+  f.setStatus({ running: true, starting: false, port: 1080, expires: Date.now() + 3600000, missing: [] });
+  before = asked();
+  for (let round = 0; round < 3; round++) await tick10();
+  assert.equal(asked() - before, 3);
+});
+
+test("a university identity that sends through an outgoing server off the list is not held back", async () => {
+  const f = fixture();
+  await tick();
+  f.account.identities = [{ id: "uni", email: "test@edu.uni-graz.at", direct: true, tunnelled: false }];
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, undefined);
+  assert.equal(f.counters.dialogs, 0);
+});
+
+test("a settings change while the sign-in reads its settings is not missed", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa } });
+  await tick();
+  // The options page saves "off" right after the sign-in read the old settings.
+  f.hooks.get = async () => {
+    f.store({ selected: "account1", enabled: true, autoLogin: false });
+    await f.listeners.message({ action: "settings" });
+  };
+  f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal(f.counters.signIns, 1);
+  assert.equal(f.counters.drivers[0], null, "the sign-in started its driver with the old consent");
+});
+test("a save in the order of the options page (abort, then save) during the settings read starts no driver with the old settings", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa } });
+  await tick();
+  const send = message => Promise.resolve(f.listeners.message(message)).then(value => value ?? {}, () => ({}));
+  const options = f.page();
+  f.hooks.get = async () => {
+    const request = await options.lock();
+    await send({ action: "settings" });
+    // The page writes its changes only after the abort.
+    setTimeout(async () => {
+      f.store({ selected: "account1", enabled: true, autoLogin: false });
+      options.unlock(request);
+    }, 30);
+  };
+  f.listeners.message({ action: "connect" });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await settle();
+  assert.equal(f.counters.signIns, 1);
+  assert.equal(f.counters.drivers[0], null, "the sign-in read the old settings again before the save and started a driver");
+});
+test("saves of two options pages run one after the other; the lock ends with its holder or its page, not after a time", async () => {
+  const f = fixture();
+  await tick();
+  const one = f.page(), two = f.page(), three = f.page();
+  const first = await one.lock();
+  const second = two.ask();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await settle();
+  assert.equal(two.received.length, 0, "a second save began while the first one ran");
+  one.unlock(first + 1);
+  await settle();
+  assert.equal(two.received.length, 0, "an unknown request ended the save");
+  // A save that takes long (the Primary Password) keeps the lock: nothing ends it by time.
+  three.unlock(first);
+  await settle();
+  assert.equal(two.received.length, 0, "another page ended the save");
+  one.unlock(first);
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(two.received)), [{ locked: second }]);
+  // A page closed while it holds the lock gives it back at once, and one closed while it
+  // waits takes none.
+  three.ask();
+  const queued = one.ask();
+  await settle();
+  three.close();
+  two.close();
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(one.received.at(-1))), { locked: queued }, "a closed page kept the lock");
+});
+test("a sign-in that waits for a save says so, and goes on with the saved settings", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa } });
+  await tick();
+  const options = f.page();
+  const request = await options.lock();
+  f.listeners.message({ action: "connect" });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await settle();
+  assert.equal(f.counters.signIns, 0, "the sign-in read the settings during a save");
+  assert.equal((await f.listeners.message({ action: "view" })).error, "settings_wait");
+  f.store({ selected: "account1", enabled: true, autoLogin: false });
+  options.unlock(request);
+  await settle();
+  assert.equal(f.counters.signIns, 1);
+  assert.equal(f.counters.drivers[0], null);
+  assert.equal((await f.listeners.message({ action: "view" })).error, null);
+});
+test("an unsafe helper directory is named, not reported as a passing status error", async () => {
+  const f = fixture();
+  await tick();
+  f.setStatus({ error: "unsafe_directory" });
+  const view = await f.listeners.message({ action: "refresh" });
+  assert.deepEqual([view.key, view.error], ["error", "unsafe_directory"]);
+  f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal((await f.listeners.message({ action: "view" })).error, "unsafe_directory");
+  assert.equal(f.counters.signIns, 0);
+  // Disconnect, connect again and the next checks: the answer to stop names the same cause.
+  await f.listeners.message({ action: "disconnect" });
+  assert.equal((await f.listeners.message({ action: "view" })).error, "unsafe_directory", "disconnect reported a pending stop");
+  f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal((await f.listeners.message({ action: "view" })).error, "unsafe_directory", "connect after disconnect reported a pending stop");
+  assert.equal((await f.listeners.message({ action: "refresh" })).error, "unsafe_directory", "the next check reported a pending stop");
+  assert.equal((await f.listeners.message({ action: "view" })).stopPending, false);
+});
+test("connect keeps an own tunnel that is still starting instead of ending it", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, starting: true, port: null, expires: null, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "signing_in");
+  const connecting = f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal(f.counters.messages.filter(message => message.action === "stop").length, 0, "the starting tunnel was stopped");
+  assert.equal(f.counters.signIns, 0);
+  f.setStatus({ running: true, starting: false, port: 1080, expires: Date.now() + 3600000, missing: [] });
+  await connecting;
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  await settle();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+});
+test("two error answers during the start, or one at the first status of connect, are named as status errors", async () => {
+  const f = fixture();
+  await tick();
+  f.signInWith(async () => { f.hooks.status = () => ({ error: "invalid_message" }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  await settle();
+  assert.deepEqual(Object.values(pick(await f.listeners.message({ action: "view" }))), ["error", "status_error"]);
+  const g = fixture();
+  await tick();
+  g.hooks.status = () => ({ error: "invalid_message" });
+  await g.listeners.message({ action: "connect" });
+  await settle();
+  assert.deepEqual(Object.values(pick(await g.listeners.message({ action: "view" }))), ["error", "status_error"]);
+  assert.equal(g.counters.signIns, 0);
+});
+const pick = view => ({ key: view.key, error: view.error });
+test("a tunnel that ends during the start ends the attempt at once", async () => {
+  const f = fixture();
+  await tick();
+  f.signInWith(async () => { f.setStatus({ running: false, starting: false, port: null, expires: null, missing: [], taken: false }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await settle();
+  assert.deepEqual(Object.values(pick(await f.listeners.message({ action: "view" }))), ["error", "tunnel_error"]);
+});
+test("a connected tunnel that starts again has its port taken away at once", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, starting: false, port: 1080, expires: Date.now() + 3600000, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  f.setStatus({ running: true, starting: true, port: null, expires: null, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "signing_in");
+  assert.equal(f.counters.ports.at(-1), 0);
+});
+test("one error answer of the helper during the start does not end the sign-in", async () => {
+  const f = fixture();
+  await tick();
+  let answers = 0;
+  f.signInWith(async () => {
+    f.hooks.status = () => (++answers === 1 ? { error: "invalid_message" } : null);
+    f.setStatus({ running: true, starting: false, port: 1080, expires: Date.now() + 3600000, missing: [] });
+    return "session";
+  });
+  await f.listeners.message({ action: "connect" });
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  await settle();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+  assert.equal(f.counters.messages.filter(message => message.action === "stop").length, 0);
+});
+test("the regular check keeps a starting tunnel signing in and maps nothing", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, starting: true, port: null, expires: null, missing: [] });
+  await f.listeners.alarm({ name: "status" });
+  assert.equal((await f.listeners.message({ action: "view" })).key, "signing_in");
+  assert.deepEqual(f.counters.ports.filter(Boolean), []);
+  assert.equal(f.counters.messages.filter(message => message.action === "stop").length, 0);
+});
+test("a start given up because another process held the port is named as such", async () => {
+  const f = fixture();
+  await tick();
+  f.signInWith(async () => { f.setStatus({ running: false, starting: false, port: null, expires: null, missing: [], taken: true }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  const view = await f.listeners.message({ action: "view" });
+  assert.deepEqual([view.key, view.error], ["error", "port_taken"]);
+});
+test("an account that gained a mail server says it needs confirming again, not that it is missing", async () => {
+  const f = fixture();
+  await tick();
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", reconfirm: true }, valid: false });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "reconfirm");
+  assert.equal(f.counters.ports.at(-1), 0);
+  f.removeAccount();
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "account_missing");
+});
+test("an account switched off says so, also when an endpoint was added", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: false } });
+  await tick();
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: false, reconfirm: true }, valid: false });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "disabled");
+});
+test("disconnect ends a sign-in waiting for a save; connecting again waits visibly", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, autoLogin: true, twofa } });
+  await tick();
+  const options = f.page();
+  const request = await options.lock();
+  f.listeners.message({ action: "connect" });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  await f.listeners.message({ action: "disconnect" });
+  f.listeners.message({ action: "connect" });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  await settle();
+  const view = await f.listeners.message({ action: "view" });
+  assert.deepEqual([view.key, view.error], ["signing_in", "settings_wait"], "the new connect waited without saying why");
+  options.unlock(request);
+  await settle();
+  assert.equal(f.counters.signIns, 1);
+});
+test("at start-up the mapping, which the filter uses, decides the choice; an interrupted save is resolved from it", async () => {
+  const f = fixture();
+  await tick();
+  assert.deepEqual(f.counters.chosen, [], "start-up confirmed the account again and replaced its kept rules");
+  // Off to on, interrupted after the mapping was written.
+  const g = fixture({ stored: { selected: "account1", enabled: false } });
+  g.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: true });
+  await tick();
+  assert.deepEqual(g.counters.chosen, []);
+  const view = await g.listeners.message({ action: "view" });
+  assert.deepEqual([view.selected, view.enabled], ["account1", true], "the older stored choice won over the mapping");
+  assert.deepEqual(JSON.parse(JSON.stringify(g.counters.saved.find(values => "selected" in values))), { selected: "account1", enabled: true });
+  // Another account chosen, interrupted the same way.
+  const h = fixture({ stored: { selected: "account3", enabled: true } });
+  h.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: false }, valid: true });
+  await tick();
+  const other = await h.listeners.message({ action: "view" });
+  assert.deepEqual([other.selected, other.enabled], ["account1", false]);
+  // Only the account differs.
+  const k = fixture({ stored: { selected: "account3", enabled: true } });
+  k.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: true });
+  await tick();
+  assert.equal((await k.listeners.message({ action: "view" })).selected, "account1");
+});
+test("a refused write at start-up does not keep the alarms and the first check from running", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: false }, hooks: { refuseSet: true } });
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: true });
+  await tick();
+  assert.deepEqual(f.counters.alarms, ["status", "mail"]);
+  assert.notEqual((await f.listeners.message({ action: "view" })).error, "setup_error");
+});
+test("only a port named for the settings takes the lock", async () => {
+  const f = fixture();
+  await tick();
+  const other = f.page("other");
+  other.ask();
+  await settle();
+  assert.equal(other.received.length, 0, "a port of another name took the lock");
+});
+test("off is shown only while the mapping holds the account switched off; else its mail is blocked and the account missing", async () => {
+  // Switched off, add-on removed and the removal undone: the mapping is gone, the stored choice stayed.
+  const f = fixture({ stored: { selected: "account1", enabled: false } });
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: null, enabled: true }, valid: false });
+  await tick();
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "account_missing");
+});
+test("a refused confirmation shows the account's state at once, not a disconnected one", async () => {
+  const f = fixture();
+  await tick();
+  f.browser.unibird.choose = async () => { throw new Error("host_outside"); };
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false });
+  await assert.rejects(Promise.resolve(f.listeners.message({ action: "choose", accountId: "account1", enabled: true })));
+  assert.equal((await f.listeners.message({ action: "view" })).key, "account_missing");
+});

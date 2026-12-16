@@ -1,0 +1,17 @@
+{
+  "name": "unibird",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "scripts": {
+    "build": "python3 scripts/build.py",
+    "lint": "node scripts/lint.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.cjs && python3 -m unittest discover -s tests -p 'test_*.py' -v",
+    "check": "npm run test && npm run lint && npm run build",
+    "test:thunderbird": "python3 tests/thunderbird.py",
+    "check:all": "npm run check && npm run test:thunderbird"
+  },
+  "devDependencies": {
+    "@thunderbirdops/webext-linter": "2.8.4"
+  }
+}
