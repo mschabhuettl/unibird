@@ -427,19 +427,30 @@ function register() {
               unsettled = pending;
             }
           } catch (_) { /* Marked as failed. */ }
-          if ((failed || unsettled || (queued && !policy.matches(mapping?.rules || [], uri.asciiHost, port))) &&
-            university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
+          if (failed || unsettled || (queued && !policy.matches(mapping?.rules || [], uri.asciiHost, port))) {
+            const host = uri.asciiHost.toLowerCase();
+            // Also the confirmed account's server under the name it has now, which a told rename
+            // may have given it only after the reads; one that cannot be read counts as this host.
+            let renamed = false;
+            if (mapping?.enabled && mapping.accountId) {
+              try {
+                const server = MailServices.accounts.getAccount(mapping.accountId)?.incomingServer;
+                renamed = Boolean(server) && (server.hostName ?? server.hostname ?? "").toLowerCase() === host;
+              } catch (_) { renamed = true; }
+            }
+            if (renamed || university.mailHosts.includes(host)) throw new Error("check_pending");
+          }
         }
         if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {
           result = proxy(activePort);
         }
-      } catch (_) {
-        // Fail closed for the mapped host, and for any channel whose host cannot be read; this
-        // branch itself cannot fail open.
+      } catch (error) {
+        // Fail closed for a host held above, the mapped host, and any channel whose host cannot be
+        // read; this branch itself cannot fail open.
         try {
           let host = null;
           try { host = channel.URI.asciiHost.toLowerCase(); } catch (_unknown) { /* Unknown host. */ }
-          result = host === null || university.mailHosts.includes(host) || (mapping?.enabled && mapping.rules.some(rule => rule.host === host)) ? proxy(0) : supplied;
+          result = error?.message === "check_pending" || host === null || university.mailHosts.includes(host) || (mapping?.enabled && mapping.rules.some(rule => rule.host === host)) ? proxy(0) : supplied;
         } catch (_failed) {
           result = proxy(0);
         }

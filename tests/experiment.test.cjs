@@ -1601,9 +1601,23 @@ test("a change of the \"No proxy for\" list closes nothing while the mapping is 
   f.proxyListChanged();
   assert.equal(closed, 0);
 });
+test("while a check is held, the confirmed account's server whose name cannot be read is blocked under any name", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const connected = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  await connected;
+  f.changed("mail.server.server1.hostname");
+  Object.defineProperty(f.incoming, "hostName", { configurable: true, get: failing });
+  const result = await new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "renamed.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
+  assert.equal(result?.port, 43210, "a server name that could not be read let the renamed server go direct");
+  Object.defineProperty(f.incoming, "hostName", { configurable: true, writable: true, value: "mail.test" });
+  await new Promise(resolve => setImmediate(resolve));
+});
 // Across two decisions, before the queued check: one or two changes, each told of at one call and
 // held at a later one. A decision for a new endpoint that returns direct after its change was held
-// is a fault; once the queued checks ran, nothing outside the rules stays blocked.
+// is a fault; once the queued checks ran, nothing outside the rules stays blocked. A change is an
+// added identity, or the confirmed account's server renamed to a host off the university list.
 test("changes told of before or during two decisions and held at any later call never go direct, and nothing stays blocked", { timeout: 600000 }, async () => {
   const third = () => ({ key: "account3", incomingServer: { key: "server3", type: "imap", hostName: "mail.test", username: "third", prettyName: "Third", port: 1993, socketType: 3, closeCachedConnections() {}, performBiff() {} },
     identities: [{ key: "id5", email: "third@private.test" }] });
@@ -1617,12 +1631,18 @@ test("changes told of before or during two decisions and held at any later call 
     };
     for (let index = 0; index < accounts.length; index++) accounts[index] = wrap(accounts[index]);
   };
-  const states = {
-    candidates: async tick => { let target; const f = fixture({ before: ({ accounts }) => { target = third(); accounts.push(target); counting(accounts, tick); } }); return { f, target, pref: "mail.account.account3.identities" }; },
-    confirmed: async tick => { let target; const f = fixture({ before: ({ accounts, account }) => { target = account; counting(accounts, tick); } });
-      await f.api.choose("account1", true); const connected = f.api.setPort(1080); f.pendingProbes.shift()(); await connected; return { f, target, pref: "mail.account.account1.identities" }; },
-  };
   const ports = { A: 2600, B: 2700 };
+  const route = (f, host, port) => new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: host, port } }, null, { onProxyFilterResult: resolve })).then(result => result === null);
+  const identity = target => ({ hold: change => target.identities.push({ key: `id-${change}`, email: `${change.toLowerCase()}@edu.uni-graz.at`, smtp: { hostname: "mail.test", port: ports[change], socketType: 2 } }),
+    decide: (f, change) => direct(f, ports[change]) });
+  const confirm = async f => { await f.api.choose("account1", true); const connected = f.api.setPort(1080); f.pendingProbes.shift()(); await connected; };
+  const states = {
+    candidates: async tick => { let target; const f = fixture({ before: ({ accounts }) => { target = third(); accounts.push(target); counting(accounts, tick); } }); return { f, ...identity(target), pref: "mail.account.account3.identities" }; },
+    confirmed: async tick => { let target; const f = fixture({ before: ({ accounts, account }) => { target = account; counting(accounts, tick); } });
+      await confirm(f); return { f, ...identity(target), pref: "mail.account.account1.identities" }; },
+    renamed: async tick => { let target; const f = fixture({ before: ({ accounts, incoming }) => { target = incoming; counting(accounts, tick); } });
+      await confirm(f); return { f, hold: () => { target.hostName = "renamed.test"; }, decide: f => route(f, "renamed.test", 993), pref: "mail.server.server1.hostname" }; },
+  };
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const report = [];
   for (const [name, make] of Object.entries(states)) {
@@ -1636,7 +1656,7 @@ test("changes told of before or during two decisions and held at any later call 
         for (const [kind, change] of events.get(count) || []) {
           active = false;
           if (kind === "tell") state.f.changed(state.pref);
-          else { state.target.identities.push({ key: `id-${change}`, email: `${change.toLowerCase()}@edu.uni-graz.at`, smtp: { hostname: "mail.test", port: ports[change], socketType: 2 } }); held.add(change); }
+          else { state.hold(change); held.add(change); }
           done.push(kind + change);
           active = true;
         }
@@ -1646,7 +1666,7 @@ test("changes told of before or during two decisions and held at any later call 
       const { f } = state;
       const faults = [];
       const decide = async change => {
-        const result = await direct(f, ports[change]);
+        const result = await state.decide(f, change);
         if (result && held.has(change)) faults.push(`${change} direct after its change was held`);
       };
       f.changed("mail.smtpserver.smtp1.port");
@@ -1683,7 +1703,8 @@ test("changes told of before or during two decisions and held at any later call 
       await record(events, 2);
     }
     const step = Math.max(1, Math.ceil(limit / 7));
-    for (let i = 0; i <= limit; i += step) for (let j = i + 1; j <= limit; j += step) for (let k = 0; k <= limit; k += step) for (let l = k + 1; l <= limit; l += step) {
+    // Two changes only of identities.
+    if (name !== "renamed") for (let i = 0; i <= limit; i += step) for (let j = i + 1; j <= limit; j += step) for (let k = 0; k <= limit; k += step) for (let l = k + 1; l <= limit; l += step) {
       const events = new Map();
       add(events, i, ["tell", "A"]);
       add(events, j, ["hold", "A"]);
