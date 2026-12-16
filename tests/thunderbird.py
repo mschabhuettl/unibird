@@ -106,7 +106,7 @@ class Suite:
         if version:
             manifest["version"] = version
         manifest["permissions"] += ["compose.send", f"https://{UNI}/*"]
-        product = mode in ("product", "auto", "nohelper", "lifecycle")
+        product = mode in ("product", "auto", "nohelper", "lifecycle", "bypass")
         base = ["university.js", "policy.js"]
         manifest["background"]["scripts"] = base + (["gateway.js", "totp.js", "autologin.js", "background.js"] if product else []) + ["driver.js"]
         cfg = self.config
@@ -143,6 +143,7 @@ class Suite:
         functions = schema[0]["functions"]
         functions += [{"name": "testLog", "type": "function", "async": True, "parameters": [{"name": "value", "type": "string"}]},
                       {"name": "testBiff", "type": "function", "async": True, "parameters": []},
+                      {"name": "testSetPref", "type": "function", "async": True, "parameters": [{"name": "name", "type": "string"}, {"name": "value", "type": "string"}]},
                       {"name": "testAddLogin", "type": "function", "async": True, "parameters": [{"name": "password", "type": "string"}]},
                       {"name": "testHttp", "type": "function", "async": True, "parameters": [{"name": "url", "type": "string"}]},
                       {"name": "testPrefs", "type": "function", "async": True, "parameters": [{"name": "names", "type": "array", "items": {"type": "string"}}]},
@@ -172,7 +173,8 @@ class Suite:
                                 '    expiredNotified = true;\n    browser.unibird.testLog(JSON.stringify({ notification: true }));\n')
             entries["background.js"] = background.encode()
         driver = {"transport": "transport-driver.js", "exception": "transport-driver.js", "product": "product-driver.js",
-                  "auto": "auto-driver.js", "nohelper": "nohelper-driver.js", "lifecycle": "lifecycle-driver.js"}[mode]
+                  "auto": "auto-driver.js", "nohelper": "nohelper-driver.js", "lifecycle": "lifecycle-driver.js",
+                  "bypass": "bypass-driver.js"}[mode]
         entries["driver.js"] = (f"const FIXTURE = {json.dumps(fixture)};\n" + (TESTS / driver).read_text()).encode()
         entries["manifest.json"] = json.dumps(manifest).encode()
         with zipfile.ZipFile(path, "w") as archive:
@@ -422,6 +424,36 @@ class Suite:
         print(f"PASS {label}: university account created through the account setup back end while the add-on ran; "
               "its IMAP port opened in the same call and, without a restart, its IMAP and SMTP are blocked (dead port), "
               "nothing arrived; other account direct", flush=True)
+
+    # ----- Thunderbird's "No proxy for" list covering the university host ----------------
+    def bypass(self, binary, version):
+        label = f"{version}-bypass"
+        folder, profile = self.profile(label)
+        # Thunderbird drops every filter's result for this host; only the add-on fetches.
+        prefs = account_prefs(self.config, UNI)
+        prefs.update({"network.proxy.no_proxies_on": f"localhost, {UNI}",
+                      "mail.server.server1.login_at_startup": False, "mail.server.server1.check_new_mail": False})
+        (profile / "prefs.js").write_text(pref_lines(prefs))
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "bypass", {"proxy": self.config["proxy"]})
+        env = self.home(folder)
+        since = self.mark()
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 60, done=['"bypassDone":true'])
+        events = self.events(since)
+        records = self.records(output)
+        assert not [r for r in records if "error" in r], records
+        shown = next(r for r in records if "bypassed" in r)
+        assert shown == {"bypassed": "bypassed", "entry": UNI, "badge": "!", "title": "UniBird: Proxy exception: mail goes direct"}, shown
+        first, second = [r["checkMail"] for r in records if "checkMail" in r]
+        removed = next(r["removed"] for r in records if "removed" in r)
+        uni = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI]
+        # The probe of setPort goes through the tunnel on its own socket, before checkMail; after it nothing may arrive.
+        assert not [e for e in uni if first < e["time"] < removed], f"{label}: the add-on fetched while the entry stood: {uni}"
+        assert next(r["recovered"] for r in records if "recovered" in r) != "bypassed", records
+        after = [e for e in uni if e["time"] > second]
+        assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: no fetch through the tunnel after the entry went: {uni}"
+        print(f"PASS {label}: entry {UNI} in \"No proxy for\": state Proxy exception with badge !, no fetch and nothing at the "
+              f"university host although the tunnel port was set ({first:.0f}); entry removed: recovered without a restart, "
+              f"fetch through the tunnel", flush=True)
 
     # ----- password prompt on the fetch after connecting --------------------------------
     def prompt(self, binary, version):
@@ -939,7 +971,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt"]
+         "lifecycle", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):
@@ -1033,6 +1065,8 @@ def main():
                     suite.becomes(binary, version)
                 elif mode == "freshhome":
                     suite.freshhome(binary, version)
+                elif mode == "bypass":
+                    suite.bypass(binary, version)
                 elif mode == "addserver":
                     suite.addserver(binary, version)
                 elif mode == "prompt":

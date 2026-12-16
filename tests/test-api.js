@@ -8,6 +8,9 @@ async testBiff() {
     if (server.type === "imap") server.performBiff(null);
   }
 },
+async testSetPref(name, value) {
+  Services.prefs.setStringPref(name, value);
+},
 async testAddLogin(password) {
   const server = MailServices.accounts.getAccount("account1").incomingServer;
   const origin = "imap://" + (server.hostName ?? server.hostname);
