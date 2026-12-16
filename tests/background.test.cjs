@@ -900,3 +900,27 @@ test("after a start with an account to confirm again, a running own tunnel can s
   assert.equal(view.running, true, "the running own tunnel was not seen");
   assert.equal(f.counters.ports.at(-1), 0);
 });
+test("a status asked while a stop runs and answered after it does not offer disconnecting again", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+  f.setStatus(running);
+  await f.listeners.message({ action: "refresh" });
+  const send = f.browser.runtime.sendNativeMessage;
+  let stopped = null, release = null;
+  f.browser.runtime.sendNativeMessage = async (name, message) => (message.action === "stop" && !stopped ?
+    new Promise(resolve => { stopped = resolve; }) : send(name, message));
+  f.hooks.status = () => (release ? null : new Promise(resolve => { release = resolve; }));
+  const disconnecting = f.listeners.message({ action: "disconnect" });
+  for (let i = 0; i < 50 && !stopped; i++) await tick();
+  assert.ok(stopped, "disconnecting never asked to stop");
+  const refreshing = f.listeners.message({ action: "refresh" });
+  for (let i = 0; i < 50 && !release; i++) await tick();
+  assert.ok(release, "the refresh never asked for the status during the stop");
+  stopped({ running: false, missing: [] });
+  await disconnecting;
+  release(running);
+  await refreshing;
+  assert.equal((await f.listeners.message({ action: "view" })).running, false, "a status from during the stop offered disconnecting again");
+});
