@@ -1553,6 +1553,13 @@ test("a close that failed twice after the \"No proxy for\" entry went is done ag
   assert.ok(closed > 0, "the close was not done again at the inspection");
   assert.equal(bypass, null, "the warning stayed after the close went through");
 });
+test("connections Thunderbird opened while the add-on was off are closed at start, also for a confirmed account", async () => {
+  const rules = [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }];
+  let closed = 0;
+  fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, rules, guard: {}, servers: {}, reconfirm: false })]],
+    before: ({ incoming }) => { incoming.closeCachedConnections = () => { closed++; }; } });
+  assert.ok(closed > 0, "a direct connection from before the start stayed open");
+});
 test("a change of the \"No proxy for\" list closes nothing while the mapping is switched off", async () => {
   const f = fixture();
   await f.api.choose("account1", false);
