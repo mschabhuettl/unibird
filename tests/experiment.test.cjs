@@ -1433,15 +1433,25 @@ test("the confirmed account's new endpoint is closed and stored at the next chec
 });
 test("a check that failed once blocks no longer after a check that went through", async () => {
   const f = fixture();
+  await f.api.choose("account1", true);
+  const connected = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await connected, true);
+  const route = () => new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "mail.test", port: 993 } }, null, { onProxyFilterResult: resolve }));
   f.changed("mail.server.server1.port");
   // The filter's own check fails once.
+  const identities = f.account.identities;
   let refuse = true;
-  f.reads.hook = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } };
-  assert.equal(await outsideRules(f), false, "the failed check did not block");
+  Object.defineProperty(f.account, "identities", { configurable: true, get() { if (refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } return identities; } });
+  assert.equal((await route()).port, 43210, "the failed check did not block");
   assert.equal(refuse, false);
   await new Promise(resolve => setImmediate(resolve));
+  // The failed check also dropped the port: confirmed again.
+  const again = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await again, true);
   f.changed("mail.server.server1.port");
-  assert.equal(await outsideRules(f), true, "a check that went through still blocked");
+  assert.equal((await route()).port, 1080, "a check that went through still blocked");
   await new Promise(resolve => setImmediate(resolve));
 });
 test("after a dispatch that went through again the filter queues no more", async () => {
@@ -1514,4 +1524,96 @@ test("a change of the \"No proxy for\" list closes nothing while the mapping is 
   f.prefs.set("network.proxy.no_proxies_on", "mail.test");
   f.proxyListChanged();
   assert.equal(closed, 0);
+});
+// Across two decisions, before the queued check: one or two changes, each told of at one call and
+// held at a later one. A decision for a new endpoint that returns direct after its change was held
+// is a fault; once the queued checks ran, nothing outside the rules stays blocked.
+test("changes told of and held at any call across two decisions never go direct, and nothing stays blocked", { timeout: 600000 }, async () => {
+  const third = () => ({ key: "account3", incomingServer: { key: "server3", type: "imap", hostName: "mail.test", username: "third", prettyName: "Third", port: 1993, socketType: 3, closeCachedConnections() {}, performBiff() {} },
+    identities: [{ key: "id5", email: "third@private.test" }] });
+  const counting = (accounts, tick) => {
+    const cache = new WeakMap();
+    const wrap = value => {
+      if (value === null || typeof value !== "object") return value;
+      if (Array.isArray(value)) return value.map(wrap);
+      if (!cache.has(value)) cache.set(value, new Proxy(value, { get(target, name) { if (typeof name !== "symbol") tick(); const item = target[name]; return typeof item === "function" ? item.bind(target) : wrap(item); } }));
+      return cache.get(value);
+    };
+    for (let index = 0; index < accounts.length; index++) accounts[index] = wrap(accounts[index]);
+  };
+  const states = {
+    candidates: async tick => { let target; const f = fixture({ before: ({ accounts }) => { target = third(); accounts.push(target); counting(accounts, tick); } }); return { f, target, pref: "mail.account.account3.identities" }; },
+    confirmed: async tick => { let target; const f = fixture({ before: ({ accounts, account }) => { target = account; counting(accounts, tick); } });
+      await f.api.choose("account1", true); const connected = f.api.setPort(1080); f.pendingProbes.shift()(); await connected; return { f, target, pref: "mail.account.account1.identities" }; },
+  };
+  const ports = { A: 2600, B: 2700 };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const report = [];
+  for (const [name, make] of Object.entries(states)) {
+    // events: call number -> [["tell" | "hold", "A" | "B"]]
+    const run = async events => {
+      let active = false, count = 0;
+      const held = new Set(), done = [];
+      const state = await make(() => {
+        if (!active) return;
+        count++;
+        for (const [kind, change] of events.get(count) || []) {
+          active = false;
+          if (kind === "tell") state.f.changed(state.pref);
+          else { state.target.identities.push({ key: `id-${change}`, email: `${change.toLowerCase()}@edu.uni-graz.at`, smtp: { hostname: "mail.test", port: ports[change], socketType: 2 } }); held.add(change); }
+          done.push(kind + change);
+          active = true;
+        }
+      });
+      await settle();
+      const { f } = state;
+      const faults = [];
+      const decide = async change => {
+        const result = await direct(f, ports[change]);
+        if (result && held.has(change)) faults.push(`${change} direct after its change was held`);
+      };
+      f.changed("mail.smtpserver.smtp1.port");
+      active = true;
+      await decide("A");
+      await decide("B");
+      active = false;
+      await decide("A");
+      await decide("B");
+      await settle();
+      await decide("A");
+      await decide("B");
+      await settle();
+      if (!await direct(f, 4444)) faults.push("blocked after the queued checks");
+      return { count, fired: done.length, faults };
+    };
+    const calls = (await run(new Map())).count;
+    const add = (events, at, item) => events.set(at, [...(events.get(at) || []), item]);
+    let cells = 0, faulty = 0, sample = "";
+    const record = async (events, wanted) => {
+      const result = await run(events);
+      if (result.fired < wanted) return;
+      cells++;
+      if (result.faults.length) { faulty++; sample ||= `${JSON.stringify([...events])}: ${result.faults}`; }
+    };
+    const limit = 2 * calls + 4;
+    for (let i = 1; i <= limit; i++) for (let j = i + 1; j <= limit; j++) {
+      const events = new Map();
+      add(events, i, ["tell", "A"]);
+      add(events, j, ["hold", "A"]);
+      await record(events, 2);
+    }
+    const step = Math.max(1, Math.ceil(limit / 7));
+    for (let i = 1; i <= limit; i += step) for (let j = i + 1; j <= limit; j += step) for (let k = 1; k <= limit; k += step) for (let l = k + 1; l <= limit; l += step) {
+      const events = new Map();
+      add(events, i, ["tell", "A"]);
+      add(events, j, ["hold", "A"]);
+      add(events, k, ["tell", "B"]);
+      add(events, l, ["hold", "B"]);
+      await record(events, 4);
+    }
+    report.push({ name, calls, cells, faulty, sample });
+  }
+  for (const item of report) assert.ok(item.cells > 100, `${item.name}: only ${item.cells} cells had all events`);
+  assert.deepEqual(report.map(({ name, faulty, sample }) => ({ name, faulty, sample })), report.map(({ name }) => ({ name, faulty: 0, sample: "" })),
+    JSON.stringify(report.map(({ name, calls, cells }) => ({ name, calls, cells }))));
 });
