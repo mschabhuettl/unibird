@@ -462,6 +462,22 @@ test("the popup names the \"No proxy for\" entry and keeps the tunnel's own acti
   assert.equal(ids.primary.dataset.action, "connect");
   assert.equal(ids.primary.disabled, false);
 });
+test("the popup draws again when the background asks", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  let view = { key: "connected", bypass: null, candidates: [] }, listener = null;
+  const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name },
+    runtime: { onMessage: { addListener: fn => { listener = fn; } }, sendMessage: async () => view } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  assert.equal(ids.error.textContent, "");
+  view = { key: "connected", bypass: "mail.test", candidates: [] };
+  listener?.({ action: "render" });
+  await settle();
+  assert.equal(ids.error.textContent, "bypassed_help:mail.test", "the popup did not draw again when asked");
+});
 test("the secret of the source not chosen is neither stored nor sent", async () => {
   const local = await options({ autoLogin: true, otpSource: "twofa" }, null, null);
   Object.assign(local.elements, { autoLogin: { checked: true }, otpSource: { value: "local" }, otpSecret: { value: "JBSWY3DPEHPK3PXP" },

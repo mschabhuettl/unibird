@@ -54,6 +54,28 @@ class WorkDirectoryTest(unittest.TestCase):
                 self.assertTrue(stranger.is_dir(), stranger.name)
             self.assertTrue(elsewhere.is_dir())
 
+    def test_a_marked_directory_not_named_as_a_run_or_with_a_linked_marker_is_kept(self):
+        with tempfile.TemporaryDirectory() as parent:
+            base = suite.work_directory(parent).parent
+            named = base / "not-a-run"
+            named.mkdir()
+            (named / suite.RUN_MARK).write_text("failed\n")
+            linked = base / "run-markedxx"
+            linked.mkdir()
+            (Path(parent) / "mark").write_text("failed\n")
+            (linked / suite.RUN_MARK).symlink_to(Path(parent) / "mark")
+            for path in (named, linked / suite.RUN_MARK):
+                os.utime(path, (1, 1), follow_symlinks=False)
+            for _ in range(5):
+                suite.finish_work(suite.work_directory(parent), passed=False)
+            self.assertTrue(named.is_dir(), "a directory not named as a run was removed")
+            self.assertTrue(linked.is_dir(), "a run whose marker is a link was removed")
+
+    def test_a_run_is_marked_as_running_when_made(self):
+        with tempfile.TemporaryDirectory() as parent:
+            work = suite.work_directory(parent)
+            self.assertEqual((work / suite.RUN_MARK).read_text(), "running\n")
+
     def test_a_linked_parent_is_refused(self):
         with tempfile.TemporaryDirectory() as parent:
             (Path(parent) / "elsewhere").mkdir()

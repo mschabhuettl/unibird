@@ -25,6 +25,9 @@ test("a \"No proxy for\" entry is matched as Thunderbird parses and applies it",
   for (const [list, target, port, expected] of [
     ["email.uni-graz.at", host, 993, "email.uni-graz.at"],
     ["EMAIL.UNI-GRAZ.AT", host, 993, "EMAIL.UNI-GRAZ.AT"],
+    // The host as a channel may give it, in mixed case.
+    ["email.uni-graz.at", "Email.UNI-Graz.at", 993, "email.uni-graz.at"],
+    [".uni-graz.at", "EMAIL.uni-graz.AT", 993, ".uni-graz.at"],
     ["uni-graz.at", host, 993, "uni-graz.at"],
     ["uni-graz.at", "uni-graz.at", 993, "uni-graz.at"],
     // A leading dot, also from "*.", covers subdomains only.

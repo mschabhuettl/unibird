@@ -1626,6 +1626,36 @@ test("a check that fails when queued and again before a decision, with none queu
   f.reads.hook = null;
   assert.equal(await direct(f, 2700), true, "still blocked after a check went through");
 });
+test("a server loaded queues a check, which takes a change Thunderbird holds only after the observer's check", async () => {
+  const f = fixture({ late: true });
+  f.account.identities[0].email = "test@private.test";
+  f.accounts.push(f.account);
+  f.serverLoaded(f.incoming);
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(f.prefs.has("extensions.unibird.mapping") && stored(f).rules.some(rule => rule.host === "mail.test" && rule.port === 993), "no check ran after the server was loaded");
+});
+test("no connection is closed at start while the mapping is switched off", async () => {
+  const rules = [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }];
+  let closed = 0;
+  fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: false, rules, guard: {}, servers: {}, reconfirm: false })]],
+    before: ({ incoming }) => { incoming.closeCachedConnections = () => { closed++; }; } });
+  assert.equal(closed, 0, "the account switched off lost its connections at start");
+});
+test("a close that fails after a check could not be queued is queued again and done without a decision", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.reads.dispatchFails = true;
+  f.changed("mail.server.server1.port");
+  f.reads.dispatchFails = false;
+  let refusals = 1, closed = 0;
+  f.incoming.closeCachedConnections = () => { if (refusals > 0) { refusals--; failing(); } closed++; };
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  try { f.proxyListChanged(); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  assert.equal(refusals, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(closed > 0, "the refused close waited for a decision");
+});
 // Across two decisions, before the queued check: one or two changes, each told of at one call and
 // held at a later one. A decision for a new endpoint that returns direct after its change was held
 // is a fault; once the queued checks ran, nothing outside the rules stays blocked. A change is an

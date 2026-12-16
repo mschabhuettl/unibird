@@ -924,3 +924,34 @@ test("a status asked while a stop runs and answered after it does not offer disc
   await refreshing;
   assert.equal((await f.listeners.message({ action: "view" })).running, false, "a status from during the stop offered disconnecting again");
 });
+test("a check takes the \"No proxy for\" warning from its own inspection, before it publishes the state", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  f.hooks.bypass = "mail.test";
+  let calls = 0, seen;
+  f.hooks.inspected = () => { if (++calls === 2) seen = f.run("bypass"); };
+  await f.listeners.message({ action: "refresh" });
+  assert.equal(seen, "mail.test", "the state was published without the warning its check read");
+});
+test("another profile's tunnel never counts as the own one", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, foreign: true, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "in_use");
+  assert.equal((await f.listeners.message({ action: "view" })).running, false, "another profile's tunnel was offered for disconnecting");
+});
+test("a \"No proxy for\" entry that comes while connecting is shown once connected", async () => {
+  const f = fixture();
+  await tick();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  // After the connect's first inspection, without a notification.
+  f.hooks.status = () => { f.hooks.bypass = "mail.test"; return null; };
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && (await f.listeners.message({ action: "view" })).bypass === null; i++) await tick();
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.key, "connected");
+  assert.equal(view.bypass, "mail.test", "the warning that came while connecting was not shown");
+});
