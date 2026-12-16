@@ -612,7 +612,9 @@ class Suite:
         twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
         fixture = {"update": str(folder / "update.xpi"), "twofa": twofa}
         self.package(profile / f"extensions/{ADDON_ID}.xpi", "lifecycle", fixture)
-        self.package(folder / "update.xpi", "lifecycle", fixture, version="0.1.1")
+        # The update is the shipped version with one more part.
+        current = json.loads(addon_entries()["manifest.json"])["version"]
+        self.package(folder / "update.xpi", "lifecycle", fixture, version=f"{current}.1")
         env = self.home(folder)
         (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
         Path(self.config["end_session"]).unlink(missing_ok=True)
@@ -625,7 +627,7 @@ class Suite:
         records = [r for r in self.records(output) if "phase" in r]
         phases = {r["phase"]: r["at"] for r in records}
         builds = {r["phase"]: r["build"] for r in records if "build" in r}
-        assert builds == {"installed": "0.1.0", "enabled": "0.1.0", "updated": "0.1.1"}, f"{label}: running code per phase: {builds}"
+        assert builds == {"installed": current, "enabled": current, "updated": f"{current}.1"}, f"{label}: running code per phase: {builds}"
         gap = {r["phase"]: r["guard"] for r in records if "guard" in r}
         assert gap and all(values == [False, False] for values in gap.values()), \
             f"{label}: the startup guard must stay on between the two versions: {gap}"

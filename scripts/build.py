@@ -12,7 +12,7 @@ from package import addon_entries
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist"
 OUT.mkdir(exist_ok=True)
-version = "0.1.0"
+version = "0.1.1"
 xpi = OUT / f"unibird-{version}.xpi"
 with zipfile.ZipFile(xpi, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
     for name, data in addon_entries().items():
