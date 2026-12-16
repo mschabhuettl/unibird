@@ -241,12 +241,14 @@ async function refreshOnce() {
 
 // An entry of Thunderbird's "No proxy for" list that covers a university endpoint sends its mail
 // direct whatever the tunnel does: a warning beside the state, which stays for actions, until the
-// entry is gone. Mail is never shown connected meanwhile.
+// entry is gone. Mail is never shown connected meanwhile. Kept apart from the state, which a
+// check replaces; read again at once when the list changes.
+let bypass = null;
 async function bypassed() {
-  const { bypass } = await browser.unibird.inspect();
-  state = { ...state, bypass };
-  return state;
+  ({ bypass } = await browser.unibird.inspect());
+  return { ...state, bypass };
 }
+browser.unibird.onBypassChanged.addListener(() => { bypassed().catch(() => {}); });
 function refresh() {
   if (!refreshTask) refreshTask = refreshOnce().then(bypassed).finally(() => { refreshTask = null; });
   return refreshTask;
@@ -375,7 +377,7 @@ browser.compose.onBeforeSend.addListener(async (tab, details) => {
   if (!chosen?.identities.some(identity => identity.id === details.identityId && identity.tunnelled)) return {};
   try {
     await refresh();
-    if (state.key === "connected" && !state.bypass) return {};
+    if (state.key === "connected" && !bypass) return {};
     await browser.windows.create({ url: "blocked.html", type: "popup", width: 440, height: 240 });
   } catch (_) { /* A failed notice must still cancel the send. */ }
   return { cancel: true };
@@ -385,7 +387,7 @@ browser.compose.onBeforeSend.addListener(async (tab, details) => {
 const BADGES = { connected: ["✓", "#2e7d32"], signing_in: ["…", "#9a6700"], disconnected: ["", ""], disabled: ["", ""] };
 let shown = null;
 function showState() {
-  const key = state.bypass ? "bypassed" : state.key;
+  const key = bypass ? "bypassed" : state.key;
   if (key === shown) return;
   shown = key;
   const [text, color] = BADGES[shown] ?? ["!", "#c62828"];
@@ -399,7 +401,7 @@ async function handleMessage(message) {
   switch (message.action) {
     case "view": {
       const chosen = await account();
-      return { ...state, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
+      return { ...state, bypass, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
         candidates: await browser.unibird.candidates() };
     }
     case "refresh": return refresh();

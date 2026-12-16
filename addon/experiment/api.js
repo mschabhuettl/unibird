@@ -70,12 +70,15 @@ function bypassEntry() {
   }
   return null;
 }
-// Closed when an entry comes and when it goes: a connection opened direct meanwhile must not stay.
-let bypassedBefore = null;
+// Closed at every change of the list: when an entry comes, and when it goes, so a connection
+// opened direct meanwhile does not stay. The background is told at once.
+const bypassListeners = new Set();
 const proxyListObserver = { observe() {
-  const now = bypassEntry();
-  if (now || bypassedBefore) closeIncoming();
-  bypassedBefore = now;
+  try {
+    closeIncoming();
+  } finally {
+    for (const fire of bypassListeners) fire.async();
+  }
 } };
 
 function closeIncoming() {
@@ -473,8 +476,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     }
     if (recorded) save();
     protectCandidates(true);
-    bypassedBefore = bypassEntry();
-    if (bypassedBefore) closeIncoming();
+    if (bypassEntry()) closeIncoming();
     Services.prefs.addObserver(NO_PROXY, proxyListObserver);
     Services.prefs.addObserver("mail.", preferenceObserver);
     MailServices.accounts.addIncomingServerListener(serverListener);
@@ -520,8 +522,12 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     }
     removal = null;
   }
-  getAPI() {
+  getAPI(context) {
     return { unibird: {
+      onBypassChanged: new ExtensionCommon.EventManager({ context, name: "unibird.onBypassChanged", register: fire => {
+        bypassListeners.add(fire);
+        return () => { bypassListeners.delete(fire); };
+      } }).api(),
       // University accounts: IMAP on a university mail server with a university identity.
       async candidates() {
         const list = [];

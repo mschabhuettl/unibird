@@ -448,7 +448,7 @@ class Suite:
         uni = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI]
         # The probe of setPort goes through the tunnel on its own socket, before checkMail; after it nothing may arrive.
         assert not [e for e in uni if first < e["time"] < removed], f"{label}: the add-on fetched while the entry stood: {uni}"
-        assert next(r["recovered"] for r in records if "recovered" in r) is None, records
+        assert next({"recovered": r["recovered"], "badge": r["badge"]} for r in records if "recovered" in r) == {"recovered": None, "badge": ""}, records
         after = [e for e in uni if e["time"] > second]
         assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: no fetch through the tunnel after the entry went: {uni}"
         print(f"PASS {label}: entry {UNI} in \"No proxy for\": state Proxy exception with badge !, no fetch and nothing at the "

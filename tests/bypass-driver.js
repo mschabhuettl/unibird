@@ -14,13 +14,14 @@ async function fetchWithTunnel() {
   await handleMessage({ action: "choose", accountId: "account1", enabled: true });
   await refresh();
   await pause(1500);
-  log({ bypassed: state.bypass, key: state.key, badge: await browser.browserAction.getBadgeText({}), title: await browser.browserAction.getTitle({}) });
+  log({ bypassed: bypass, key: state.key, badge: await browser.browserAction.getBadgeText({}), title: await browser.browserAction.getTitle({}) });
   await fetchWithTunnel();
   // The entry removed: the state recovers without a restart, and the add-on fetches again.
   log({ removed: Date.now() / 1000 });
   await browser.unibird.testSetPref("network.proxy.no_proxies_on", "");
-  await refresh();
-  log({ recovered: state.bypass ?? null });
+  // No check: the Experiment tells the background of the change.
+  await pause(1500);
+  log({ recovered: bypass, badge: await browser.browserAction.getBadgeText({}) });
   await fetchWithTunnel();
   log({ bypassDone: true });
 })().catch(error => log({ error: String(error), stack: error.stack }));

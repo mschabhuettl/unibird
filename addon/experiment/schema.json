@@ -9,4 +9,6 @@
   {"name":"hasSecret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]}]},
   {"name":"removeSecret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]}]},
   {"name":"checkMail","type":"function","async":true,"parameters":[{"name":"interactive","type":"boolean","optional":true}]}
+],"events":[
+  {"name":"onBypassChanged","type":"function","parameters":[]}
 ]}]

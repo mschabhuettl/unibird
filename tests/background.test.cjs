@@ -24,7 +24,7 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
       getPlatformInfo: async () => ({ os: "linux" }), onMessage: event("message"), onInstalled: event("installed"), onConnect: event("connect") },
     webRequest: { onBeforeSendHeaders: event("headers") },
     accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
-    unibird: { inspect: async () => ({ mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
+    unibird: { onBypassChanged: event("bypass"), inspect: async () => (hooks.inspected?.(), { mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
       candidates: async () => accountList.filter(item => item.identities.some(identity => identity.email.endsWith("@edu.uni-graz.at"))),
       setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; } },
     windows: { create: async () => { counters.dialogs++; }, remove: async () => {} },
@@ -702,4 +702,30 @@ test("the \"No proxy for\" warning stands in every state, also before an account
   const view = await f.listeners.message({ action: "refresh" });
   assert.equal(view.key, "account_missing");
   assert.equal(view.bypass, "uni-graz.at");
+});
+test("a change of the \"No proxy for\" list shows at once, and a check never shows connected in between", async () => {
+  const f = fixture();
+  await tick();
+  f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] }); return "session"; });
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && f.counters.signIns === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await f.listeners.message({ action: "refresh" });
+  f.run("showState()");
+  await tick();
+  assert.equal(f.counters.badge, "✓");
+  // The entry comes: told by the Experiment, shown without waiting for the next check.
+  f.hooks.bypass = "mail.test";
+  f.listeners.bypass();
+  await tick();
+  f.run("showState()");
+  await tick();
+  assert.equal(f.counters.badge, "!", "the entry showed only at the next check");
+  // A check replaces the state; the badge, shown while it asks, keeps the warning.
+  const badges = [];
+  f.hooks.inspected = () => { f.run("showState()"); badges.push(f.counters.badge); };
+  await f.listeners.message({ action: "refresh" });
+  f.hooks.inspected = null;
+  await tick();
+  assert.ok(!badges.includes("✓"), `shown connected during a check: ${badges}`);
 });

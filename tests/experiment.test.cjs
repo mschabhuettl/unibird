@@ -41,7 +41,10 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   const ci = { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 }, nsIMsgWindow: {} };
   const context = vm.createContext({ Services: services,
     ChromeUtils: { importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener = value; }, removeAddonListener: () => { addonListener = null; } } } :
-      path.includes("ExtensionCommon") ? { ExtensionCommon: { ExtensionAPI: class {} } } : path.includes("MailServices") ?
+      path.includes("ExtensionCommon") ? { ExtensionCommon: { ExtensionAPI: class {}, EventManager: class {
+        constructor({ register }) { this.register = register; }
+        api() { return { addListener: listener => { this.unregister = this.register({ async: (...args) => listener(...args) }); }, removeListener: () => this.unregister?.() }; }
+      } } } : path.includes("MailServices") ?
       { MailServices: { accounts: { getAccount: key => accounts.find(item => item.key === String(key)), get accounts() { reads.count++; reads.hook?.(); return accounts; }, allServers: [incoming, foreignServer],
         addIncomingServerListener: value => { serverListener = value; }, removeIncomingServerListener: () => { serverListener = null; } }, outgoingServer: { getServerByIdentity: identity => identity.smtp ? { QueryInterface: () => identity.smtp } : prefs.get("mail.smtp.defaultserver") === "none" ? null : ({ QueryInterface() { if (prefs.get("mail.smtp.defaultserver") === "throw") throw Object.assign(new Error("NS_ERROR_NO_INTERFACE"), { result: 0x80004002 }); return prefs.get("mail.smtp.defaultserver") === "foreign" ? { hostname: "smtp.example.com", port: 587, socketType: 2 } : prefs.get("mail.smtp.defaultserver") === "smtp2" ?
         { hostname: "mail.test", port: 2525, socketType: 2 } : { hostname: "mail.test", port: 587, socketType: 2 }; } }) } } } : { setTimeout, clearTimeout }, generateQI() {} },
@@ -1371,4 +1374,28 @@ test("a mapping whose connections could not be closed is closed and stored at th
   try { f.changed("mail.identity.id1.useremail"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(closed > 0 && writes > 0, `closed ${closed}, written ${writes}`);
+});
+test("removing a \"No proxy for\" entry closes connections also when the mapping was switched on meanwhile", async () => {
+  const f = fixture();
+  await f.api.choose("account1", false);
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  f.proxyListChanged();
+  await f.api.choose("account1", true);
+  // Thunderbird connects direct now; then the entry goes.
+  let closed = 0;
+  f.incoming.closeCachedConnections = () => { closed++; };
+  f.prefs.set("network.proxy.no_proxies_on", "");
+  f.proxyListChanged();
+  assert.ok(closed > 0, "the connection opened direct during the exception stayed");
+});
+test("a change of the \"No proxy for\" list is told to the background at once", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  let told = 0;
+  f.api.onBypassChanged.addListener(() => { told++; });
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  f.proxyListChanged();
+  f.prefs.set("network.proxy.no_proxies_on", "");
+  f.proxyListChanged();
+  assert.equal(told, 2);
 });
