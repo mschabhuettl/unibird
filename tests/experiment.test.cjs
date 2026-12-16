@@ -1290,18 +1290,18 @@ test("an unchanged stored mapping still closes the university connections at sta
   fixture({ initial, before: ({ incoming }) => { incoming.closeCachedConnections = () => { closed++; }; } });
   assert.ok(closed > 0, "a connection Thunderbird opened before the start stayed open");
 });
-test("a mapping pref that fails after the start's first read leaves the filter blocking", async () => {
-  let f;
+test("a mapping pref that cannot be read at start leaves the filter blocking", async () => {
+  let f, refused = 0;
   try {
     f = fixture({ before: ({ services }) => {
       const getting = services.prefs.getStringPref;
-      let reads = 0;
       services.prefs.getStringPref = (key, fallback) => {
-        if (key === "extensions.unibird.mapping" && reads++ > 0) throw new Error("NS_ERROR_FAILURE");
+        if (key === "extensions.unibird.mapping") { refused++; throw new Error("NS_ERROR_FAILURE"); }
         return getting(key, fallback);
       };
     } });
   } catch (_) { assert.fail("the start failed on a pref read"); }
+  assert.ok(refused > 0, "the pref was never read");
   assert.equal(await direct(f, 993), false, "the university account's IMAP went direct");
 });
 test("a mapping whose pref file could not be written is saved again at the next check", async () => {
@@ -1430,4 +1430,62 @@ test("the confirmed account's new endpoint is closed and stored at the next chec
     assert.ok(closed > 0 && writes > 0, `${failing}: closed ${closed}, written ${writes}`);
     assert.equal(JSON.parse(f.prefs.get("extensions.unibird.mapping")).reconfirm, true);
   }
+});
+test("a check that failed once blocks no longer after a check that went through", async () => {
+  const f = fixture();
+  f.changed("mail.server.server1.port");
+  // The filter's own check fails once.
+  let refuse = true;
+  f.reads.hook = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } };
+  assert.equal(await outsideRules(f), false, "the failed check did not block");
+  assert.equal(refuse, false);
+  await new Promise(resolve => setImmediate(resolve));
+  f.changed("mail.server.server1.port");
+  assert.equal(await outsideRules(f), true, "a check that went through still blocked");
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("after a dispatch that went through again the filter queues no more", async () => {
+  const f = fixture();
+  f.reads.dispatchFails = true;
+  f.changed("mail.server.server1.port");
+  f.reads.dispatchFails = false;
+  f.changed("mail.server.server1.port");
+  const before = f.reads.dispatched;
+  await outsideRules(f);
+  await outsideRules(f);
+  assert.equal(f.reads.dispatched, before, "a queued check was queued again at every decision");
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("no mail is fetched before the tunnel port is confirmed", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  let biffs = 0;
+  f.incoming.performBiff = () => { biffs++; };
+  await f.api.checkMail(true);
+  assert.equal(biffs, 0);
+});
+test("a \"No proxy for\" entry stored before the start closes the confirmed account's connections at start", async () => {
+  const first = fixture();
+  await first.api.choose("account1", true);
+  const initial = [...first.prefs, ["network.proxy.no_proxies_on", "mail.test"]];
+  let closed = 0;
+  fixture({ initial, before: ({ incoming }) => { incoming.closeCachedConnections = () => { closed++; }; } });
+  assert.ok(closed > 0, "a connection Thunderbird opened direct before the start stayed open");
+});
+test("a \"No proxy for\" list that cannot be read counts as covering", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const getting = f.services.prefs.getStringPref;
+  f.services.prefs.getStringPref = (key, fallback) => { if (key === "network.proxy.no_proxies_on") throw new Error("NS_ERROR_UNEXPECTED"); return getting(key, fallback); };
+  assert.equal((await f.api.inspect()).bypass, "network.proxy.no_proxies_on");
+});
+test("a \"No proxy for\" entry counts only for a mapping that is switched on, and for any of its rules", async () => {
+  const f = fixture();
+  await f.api.choose("account1", false);
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  assert.equal((await f.api.inspect()).bypass, null, "a switched-off mapping showed the warning");
+  await f.api.choose("account1", true);
+  // Only the outgoing server's rule is covered.
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test:587");
+  assert.equal((await f.api.inspect()).bypass, "mail.test:587");
 });
