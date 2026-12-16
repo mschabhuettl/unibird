@@ -33,6 +33,26 @@ class WorkDirectoryTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in (parent / "unibird-tests").iterdir()), sorted(path.name for path in failed[-3:]))
             self.assertTrue((parent / "other").is_dir())
 
+    def test_only_directories_the_suite_made_are_removed(self):
+        with tempfile.TemporaryDirectory() as parent:
+            base = suite.work_directory(parent).parent
+            strangers = [base / "not-a-run", base / "run-abcdefgh"]
+            for stranger in strangers:
+                stranger.mkdir()
+                (stranger / "FAILED").write_text("")
+                os.utime(stranger / "FAILED", (1, 1))
+            for _ in range(5):
+                suite.finish_work(suite.work_directory(parent), passed=False)
+            for stranger in strangers:
+                self.assertTrue(stranger.is_dir(), stranger.name)
+
+    def test_a_linked_parent_is_refused(self):
+        with tempfile.TemporaryDirectory() as parent:
+            (Path(parent) / "elsewhere").mkdir()
+            (Path(parent) / "unibird-tests").symlink_to(Path(parent) / "elsewhere")
+            with self.assertRaises(SystemExit):
+                suite.work_directory(parent)
+
     def test_a_failed_run_never_removes_a_run_still_going(self):
         with tempfile.TemporaryDirectory() as parent:
             running = suite.work_directory(parent)

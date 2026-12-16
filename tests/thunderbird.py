@@ -990,22 +990,35 @@ def binaries():
     return paths
 
 
+RUN_MARK = ".unibird-tests-run"
+
+
 def work_directory(parent):
-    """A fresh run directory; all runs share one parent, unibird-tests."""
+    """A fresh run directory, marked as the suite's own; all runs share one parent, unibird-tests,
+    which must be a real directory."""
     base = Path(parent or tempfile.gettempdir()) / "unibird-tests"
+    if base.is_symlink():
+        raise SystemExit(f"{base} is a link; the suite removes runs there and wants a real directory")
     base.mkdir(exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    work = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    (work / RUN_MARK).write_text("running\n")
+    return work
 
 
 def finish_work(work, passed, keep=3):
     """A passed run leaves nothing; after a failed one the latest `keep` failed runs stay for inspection.
-    Only runs marked as failed are removed, never one still going."""
+    Only directories the suite made and marked as failed are removed, never one still going."""
     if passed:
         shutil.rmtree(work)
         return
-    (work / "FAILED").touch()
-    others = sorted((path for path in work.parent.iterdir() if (path / "FAILED").is_file() and path != work),
-                    key=lambda path: (path / "FAILED").stat().st_mtime)
+    (work / RUN_MARK).write_text("failed\n")
+
+    def failed(path):
+        mark = path / RUN_MARK
+        return (re.fullmatch(r"run-[a-z0-9_]{8}", path.name) and not path.is_symlink() and path.is_dir()
+                and not mark.is_symlink() and mark.is_file() and mark.read_text() == "failed\n")
+    others = sorted((path for path in work.parent.iterdir() if path != work and failed(path)),
+                    key=lambda path: (path / RUN_MARK).stat().st_mtime)
     for old in others[:max(0, len(others) - (keep - 1))]:
         shutil.rmtree(old)
 
@@ -1022,31 +1035,35 @@ def main():
     sources = [args.binary] if args.binary else binaries()
     work = work_directory(args.work)
     passed = False
-    print(f"Artifacts: {work}", flush=True)
-    ca, cert, key = certificates(work)
-    config = {name: available_port() for name in ("imap", "smtp", "https", "login", "twofa", "proxy", "spare", "imap_password")}
-    fixture_secrets = {name: secrets.token_urlsafe(24) for name in ("sso", "session", "password", "twofa")}
-    fixture_secrets["totp"] = base64.b32encode(secrets.token_bytes(20)).decode()
-    config.update(ca=str(ca), cert=str(cert), key=str(key), events=str(work / "events.jsonl"),
-                  end_session=str(work / "end-session"),
-                  session_hash=hashlib.sha256(fixture_secrets["session"].encode()).hexdigest())
-    # The stand-ins read this file; it holds a hash of the session token, never a secret.
-    (work / "config.json").write_text(json.dumps(config))
-    Path(config["events"]).touch()
-    config["secrets"] = fixture_secrets
-    log = (work / "services.log").open("w")
+    try:
+        print(f"Artifacts: {work}", flush=True)
+        ca, cert, key = certificates(work)
+        config = {name: available_port() for name in ("imap", "smtp", "https", "login", "twofa", "proxy", "spare", "imap_password")}
+        fixture_secrets = {name: secrets.token_urlsafe(24) for name in ("sso", "session", "password", "twofa")}
+        fixture_secrets["totp"] = base64.b32encode(secrets.token_bytes(20)).decode()
+        config.update(ca=str(ca), cert=str(cert), key=str(key), events=str(work / "events.jsonl"),
+                      end_session=str(work / "end-session"),
+                      session_hash=hashlib.sha256(fixture_secrets["session"].encode()).hexdigest())
+        # The stand-ins read this file; it holds a hash of the session token, never a secret.
+        (work / "config.json").write_text(json.dumps(config))
+        Path(config["events"]).touch()
+        config["secrets"] = fixture_secrets
+        log = (work / "services.log").open("w")
 
-    def start_services():
-        process = subprocess.Popen([sys.executable, TESTS / "fake_services.py", work / "config.json"],
-                                   stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
-        process.stdin.write(json.dumps(fixture_secrets).encode() + b"\n")
-        process.stdin.close()
-        time.sleep(.7)
-        if process.poll() is not None:
-            raise RuntimeError((work / "services.log").read_text())
-        return process
+        def start_services():
+            process = subprocess.Popen([sys.executable, TESTS / "fake_services.py", work / "config.json"],
+                                       stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+            process.stdin.write(json.dumps(fixture_secrets).encode() + b"\n")
+            process.stdin.close()
+            time.sleep(.7)
+            if process.poll() is not None:
+                raise RuntimeError((work / "services.log").read_text())
+            return process
 
-    services = start_services()
+        services = start_services()
+    except BaseException:
+        finish_work(work, False)
+        raise
     try:
         for index, source in enumerate(sources):
             app = work / f"app-{index}-{source.parents[1].name}"
