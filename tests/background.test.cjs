@@ -765,6 +765,28 @@ test("before an account is confirmed, a \"No proxy for\" entry holds the protect
   await off.listeners.message({ action: "refresh" });
   assert.equal((await off.listeners.send({}, { identityId: "uni" })).cancel, undefined, "an account switched off was held");
 });
+test("once the confirmed account is gone, a \"No proxy for\" entry holds the remaining candidates' university mail, also if it was switched off", async () => {
+  for (const enabled of [true, false]) {
+    const f = fixture({ stored: { selected: "account1", enabled } });
+    await tick();
+    // The Experiment is back to blocking the candidates; the background still has the old choice.
+    const other = { id: "account3", identities: [{ id: "third", email: "third@edu.uni-graz.at", tunnelled: true }] };
+    f.browser.unibird.candidates = async () => [other];
+    f.hooks.mapping = { accountId: null, enabled: true };
+    f.hooks.bypass = "mail.test";
+    await f.listeners.message({ action: "refresh" });
+    assert.equal((await f.listeners.send({}, { identityId: "third" })).cancel, true, `a candidate's university mail was sent (switched on: ${enabled})`);
+    // Also while the mapping still names the deleted account.
+    f.hooks.mapping = { accountId: "account1", enabled };
+    assert.equal((await f.listeners.send({}, { identityId: "third" })).cancel, true, `a candidate's university mail was sent before the mapping followed (switched on: ${enabled})`);
+  }
+});
+test("a \"No proxy for\" entry holds a candidate's university mail before its notification arrives", async () => {
+  const f = fixture({ stored: {}, hooks: { mapping: { accountId: null, enabled: true } } });
+  await tick();
+  f.hooks.bypass = "mail.test";
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true, "sent on the warning from before the entry came");
+});
 test("the view says the own tunnel runs also when its route check fails", async () => {
   const f = fixture();
   await tick();

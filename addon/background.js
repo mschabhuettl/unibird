@@ -389,11 +389,18 @@ async function signIn(version, existing) {
 }
 
 browser.compose.onBeforeSend.addListener(async (tab, details) => {
+  // Read afresh: the mapping, which the filter uses, names the account, and the "No proxy for"
+  // list may have changed before its notification arrived.
+  const inspected = await browser.unibird.inspect();
+  applyBypass(inspected.bypass);
+  const candidates = await browser.unibird.candidates();
+  const chosen = inspected.mapping?.accountId ? candidates.find(item => item.id === inspected.mapping.accountId) : null;
   // Switched off by the user: sent as Thunderbird does.
-  if (selected && !enabled) return {};
-  // Before an account is confirmed the filter blocks every candidate; a "No proxy for" entry
-  // overrides it, so their university mail is held while the warning stands.
-  const holding = selected ? [await account()] : bypass ? await browser.unibird.candidates() : [];
+  if (chosen && inspected.mapping.enabled === false) return {};
+  // Before an account is confirmed, or once the confirmed one is gone, the filter blocks every
+  // candidate; a "No proxy for" entry overrides it, so their university mail is held while the
+  // warning stands.
+  const holding = chosen ? [chosen] : inspected.bypass ? candidates : [];
   // Only identities sending through an outgoing server on the university list use the tunnel.
   if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return {};
   try {
