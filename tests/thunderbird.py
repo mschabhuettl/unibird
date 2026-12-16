@@ -737,6 +737,9 @@ class Suite:
             alive = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases[end]
                      and ends.get(e["connection"], float("inf")) > phases[phase] + 0.5]
             assert alive and all(e["peer"] == peer for e in alive), (phase, alive)
+            # Also every one opened in the phase, however short it lived.
+            new = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and phases[phase] <= e["time"] < phases[end]]
+            assert all(e["peer"] == peer for e in new), (phase, new)
             summary.append(f"{phase}: IMAP {'through the proxy' if peer == '127.0.0.9' else 'DIRECT'}")
         opened = {e["connection"] for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases["disabled"]}
         closed = {e["connection"] for e in events if e["kind"] == "imap_closed" and e["time"] <= phases["disabled"] + 0.5}
