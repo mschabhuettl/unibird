@@ -1083,7 +1083,6 @@ test("after a dispatch that failed the filter checks before every decision until
 });
 for (const [name, setup] of [
   ["an account without a server", f => { f.accounts.push({ key: "account9", incomingServer: null, identities: [] }); f.changed("mail.accountmanager.accounts"); }],
-  ["the confirmed account gone", async f => { await f.api.choose("account1", true); f.accounts.splice(f.accounts.indexOf(f.account), 1); f.changed("mail.accountmanager.accounts"); }],
   ["an identity whose outgoing server is no SMTP server", f => { f.prefs.set("mail.smtp.defaultserver", "throw"); f.account.identities[0].smtp = null; f.changed("mail.smtp.defaultserver"); }],
   ["the observer's own working check", f => { f.changed("mail.server.server1.port"); }],
 ]) {
@@ -1094,3 +1093,14 @@ for (const [name, setup] of [
     assert.equal(await outsideRules(f), true);
   });
 }
+test("a confirmed account found gone outside a check leaves nothing pending", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  await new Promise(resolve => setImmediate(resolve));
+  // Gone before Thunderbird tells: the status read finds no account, which is expected.
+  f.accounts.splice(f.accounts.indexOf(f.account), 1);
+  assert.equal((await f.api.inspect()).valid, false);
+  const before = f.reads.count;
+  assert.equal(await outsideRules(f), true);
+  assert.equal(f.reads.count, before, "a missing account counted as a failed check");
+});
