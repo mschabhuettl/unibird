@@ -825,3 +825,78 @@ test("a status answer that arrives after disconnecting does not offer disconnect
   const view = await f.listeners.message({ action: "view" });
   assert.equal(view.running, false, `stale answer taken: ${view.key}`);
 });
+test("a failed status answer that arrives after disconnecting does not replace the disconnected state", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  let fail = null;
+  f.hooks.status = () => (fail ? null : new Promise((_, reject) => { fail = reject; }));
+  const refreshing = f.listeners.message({ action: "refresh" });
+  for (let i = 0; i < 50 && !fail; i++) await tick();
+  assert.ok(fail, "the refresh never asked for the status");
+  f.setStatus({ running: false, missing: [] });
+  await f.listeners.message({ action: "disconnect" });
+  assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected");
+  const ports = f.counters.ports.length;
+  fail(new Error("unavailable"));
+  await refreshing;
+  assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected", "a stale failed answer replaced the state");
+  assert.equal(f.counters.ports.length, ports, "a stale failed answer set the port");
+});
+test("a stop answer that arrives after a later connect does not show the new tunnel as stopped", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+  f.setStatus(running);
+  await f.listeners.message({ action: "refresh" });
+  const send = f.browser.runtime.sendNativeMessage;
+  let answer = null;
+  f.browser.runtime.sendNativeMessage = async (name, message) => (message.action === "stop" && !answer ?
+    new Promise(resolve => { answer = resolve; }) : send(name, message));
+  const disconnecting = f.listeners.message({ action: "disconnect" });
+  for (let i = 0; i < 50 && !answer; i++) await tick();
+  assert.ok(answer, "disconnecting never asked to stop");
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && (await f.listeners.message({ action: "view" })).key !== "connected"; i++) await tick();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+  answer({ running: false, missing: [] });
+  await disconnecting;
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.key, "connected", "a stale stop answer replaced the state");
+  assert.equal(view.running, true, "a stale stop answer took the running tunnel for stopped");
+});
+test("a status asked after the click to disconnect and answered after the stop does not offer disconnecting again", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+  f.setStatus(running);
+  await f.listeners.message({ action: "refresh" });
+  let release = null, disconnecting = null;
+  f.hooks.status = () => (release ? null : new Promise(resolve => { release = resolve; }));
+  // Disconnect is clicked while the check reads the account; its status request goes out after the click.
+  f.hooks.inspected = () => { f.hooks.inspected = null; f.setStatus({ running: false, missing: [] }); disconnecting = f.listeners.message({ action: "disconnect" }); };
+  const refreshing = f.listeners.message({ action: "refresh" });
+  for (let i = 0; i < 50 && !(release && disconnecting); i++) await tick();
+  assert.ok(release && disconnecting, "the status was never asked after the click");
+  await disconnecting;
+  release(running);
+  await refreshing;
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.key, "disconnected");
+  assert.equal(view.running, false, "a status from before the stop offered disconnecting again");
+});
+test("after a start with an account to confirm again, a running own tunnel can still be ended", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await settle();
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.key, "reconfirm");
+  assert.equal(view.running, true, "the running own tunnel was not seen");
+  assert.equal(f.counters.ports.at(-1), 0);
+});

@@ -103,28 +103,41 @@ async function intent(value) {
   await browser.storage.local.set({ wantConnection });
 }
 
+// Stops asked for, and those not answered yet: a status answer from around a stop says nothing
+// about the tunnel after it.
+let stops = 0;
+let stopping = 0;
 async function stopTunnel() {
-  let response;
+  const version = generation;
+  stops++;
+  stopping++;
+  let response, pending;
   try {
     response = await native({ action: "stop" });
     // Another profile's tunnel is not ours to stop.
-    stopPending = response.running !== false && response.foreign !== true;
+    pending = response.running !== false && response.foreign !== true;
   } catch (error) {
     // Without an installed helper no tunnel of ours can be running.
-    stopPending = !/No such native application/.test(error.message);
+    pending = !/No such native application/.test(error.message);
+  } finally {
+    stopping--;
   }
   // An unsafe directory is the cause to name, not a pending stop: the helper starts nothing
   // there, and a tunnel no request reaches ends with its lease.
+  // An answer from before another attempt changes nothing of it.
   if (response?.error === "unsafe_directory") {
-    stopPending = false;
+    if (version === generation) stopPending = false;
     throw new Error("unsafe_directory");
   }
-  if (!stopPending) ownTunnel = false;
-  return !stopPending;
+  if (version === generation) {
+    stopPending = pending;
+    if (!pending) ownTunnel = false;
+  }
+  return !pending;
 }
 
 async function disconnect() {
-  generation++;
+  const version = ++generation;
   loginAbort?.abort();
   connecting = false;
   connectedSince = null;
@@ -135,9 +148,11 @@ async function disconnect() {
   try {
     stopped = await stopTunnel();
   } catch (error) {
-    state = { key: "error", checked: Date.now(), expires: null, error: error.message };
+    if (version === generation) state = { key: "error", checked: Date.now(), expires: null, error: error.message };
     return;
   }
+  // A later attempt has its own state.
+  if (version !== generation) return;
   state = { key: stopped ? "disconnected" : "error", checked: Date.now(), expires: null, error: stopped ? null : "stop_error" };
 }
 
@@ -154,6 +169,8 @@ async function sessionEnded() {
 let ownTunnel = false;
 async function helperStatus() {
   const version = generation;
+  const quiet = !stopping;
+  const before = stops;
   if ((await browser.runtime.getPlatformInfo()).os !== "linux") throw new Error("helper_missing");
   const response = await native({ action: "status" }).catch(error => {
     throw /No such native application/.test(error.message) ? new Error("helper_missing") : error;
@@ -164,8 +181,9 @@ async function helperStatus() {
   if (!Array.isArray(response.missing) || response.missing.length || typeof response.running !== "boolean") throw new Error("helper_missing");
   // A starting tunnel runs but has no port yet: its proxy does not listen yet.
   if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
-  // An answer from before a disconnect or another attempt says nothing about the tunnel now.
-  if (version === generation) ownTunnel = response.running && !response.foreign;
+  // An answer from before a disconnect or another attempt, or from around a stop, says nothing
+  // about the tunnel now.
+  if (version === generation && quiet && before === stops) ownTunnel = response.running && !response.foreign;
   return response;
 }
 
@@ -178,6 +196,8 @@ async function refreshOnce() {
   applyBypass(inspected.bypass);
   if (!candidate || !inspected.valid) {
     await browser.unibird.setPort(0);
+    // A tunnel of this profile may run, for instance from before a restart: it can be ended.
+    await helperStatus().catch(() => {});
     // An account that gained a mail server is there, but blocked until it is confirmed again.
     // Off only while the mapping holds this account switched off; else its mail is blocked.
     const off = candidate && inspected.mapping?.accountId === selected && inspected.mapping.enabled === false;
@@ -238,6 +258,8 @@ async function refreshOnce() {
         error: reachable ? null : "tunnel_error" };
     }
   } catch (error) {
+    // An answer from before a disconnect or another attempt says nothing about now.
+    if (version !== generation) return state;
     await browser.unibird.setPort(0);
     const transient = error.message === "status_error" || (wantConnection && error.message !== "helper_missing");
     state.key = transient || error.message === "unsafe_directory" ? "error" : "helper_missing";
