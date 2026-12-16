@@ -36,7 +36,7 @@ async function render(rescan = false) {
     select.replaceChildren(new Option(t("choose_account"), ""));
     for (const candidate of view.candidates) {
       // The confirmed account may have lost its university identity; it is still listed to be switched off.
-      const email = (candidate.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain)) ?? candidate.identities[0])?.email ?? "";
+      const email = (candidate.identities.find(identity => Policy.isUniversity(identity.email || "", UNIVERSITY.domain)) ?? candidate.identities[0])?.email ?? "";
       // Address, account name and server: two accounts with the same address stay apart.
       // Outgoing servers off the university list send without the tunnel.
       const outside = candidate.outside?.length ? `; ${t("outside_tunnel")}: ${candidate.outside.join(", ")}` : "";
