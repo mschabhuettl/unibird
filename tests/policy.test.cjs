@@ -19,31 +19,60 @@ test("routing requires both exact host and mail port", () => {
   assert.equal(policy.matches(rules, "mail.test", 443), false);
   assert.equal(policy.matches(rules, "other.test", 993), false);
 });
-test("a \"No proxy for\" entry that Thunderbird applies to a host is found as it matches", () => {
+test("a \"No proxy for\" entry is matched as Thunderbird parses and applies it", () => {
   const host = "email.uni-graz.at";
-  for (const [list, expected] of [
-    ["email.uni-graz.at", "email.uni-graz.at"],
-    ["EMAIL.UNI-GRAZ.AT", "EMAIL.UNI-GRAZ.AT"],
-    ["uni-graz.at", "uni-graz.at"],
-    [".uni-graz.at", ".uni-graz.at"],
-    ["*.uni-graz.at", "*.uni-graz.at"],
-    ["*", "*"],
-    ["graz.at", null],
-    ["mail.uni-graz.at", null],
-    ["ni-graz.at", null],
-    ["uni-graz.at.example.org", null],
-    ["email.uni-graz.at:993", "email.uni-graz.at:993"],
-    ["email.uni-graz.at:587", null],
-    ["uni-graz.at:993", "uni-graz.at:993"],
-    ["<local>", null],
-    ["localhost, 127.0.0.1", null],
-    ["localhost,  example.org ,uni-graz.at", "uni-graz.at"],
-    ["localhost example.org\tuni-graz.at", "uni-graz.at"],
-    ["", null],
-  ]) assert.equal(policy.bypassedBy(list, host, 993), expected, JSON.stringify(list));
-  assert.equal(policy.bypassedBy("<local>", "intranet", 993), "<local>");
-  assert.equal(policy.bypassedBy("127.0.0.0/8", "127.0.0.2", 993), "127.0.0.0/8");
-  assert.equal(policy.bypassedBy("127.0.0.2", "127.0.0.2", 993), "127.0.0.2");
-  assert.equal(policy.bypassedBy("10.0.0.0/8", "127.0.0.2", 993), null);
-  assert.equal(policy.bypassedBy("127.0.0.0/8", host, 993), null, "a network does not cover a name");
+  // [list, host, port, expected entry or null]
+  for (const [list, target, port, expected] of [
+    ["email.uni-graz.at", host, 993, "email.uni-graz.at"],
+    ["EMAIL.UNI-GRAZ.AT", host, 993, "EMAIL.UNI-GRAZ.AT"],
+    ["uni-graz.at", host, 993, "uni-graz.at"],
+    ["uni-graz.at", "uni-graz.at", 993, "uni-graz.at"],
+    // A leading dot, also from "*.", covers subdomains only.
+    [".uni-graz.at", host, 993, ".uni-graz.at"],
+    [".uni-graz.at", "uni-graz.at", 993, null],
+    ["*.uni-graz.at", host, 993, "*.uni-graz.at"],
+    ["*.uni-graz.at", "uni-graz.at", 993, null],
+    ["*uni-graz.at", host, 993, "*uni-graz.at"],
+    // A single star is dropped by Thunderbird.
+    ["*", host, 993, null],
+    ["graz.at", host, 993, null],
+    ["ni-graz.at", host, 993, null],
+    ["mail.uni-graz.at", host, 993, null],
+    ["uni-graz.at.example.org", host, 993, null],
+    // Ports: one that cannot be read, is empty or 0 restricts nothing.
+    ["email.uni-graz.at:993", host, 993, "email.uni-graz.at:993"],
+    ["email.uni-graz.at:587", host, 993, null],
+    ["email.uni-graz.at:0", host, 993, "email.uni-graz.at:0"],
+    ["email.uni-graz.at:", host, 993, "email.uni-graz.at:"],
+    ["email.uni-graz.at:imaps", host, 993, "email.uni-graz.at:imaps"],
+    // A mask on a name keeps the name.
+    ["uni-graz.at/24", host, 993, "uni-graz.at/24"],
+    ["uni-graz.at/", host, 993, "uni-graz.at/"],
+    ["uni-graz.at/24:587", host, 993, null],
+    // <local>: names without a dot, whatever port it names.
+    ["<local>", host, 993, null],
+    ["<local>", "intranet", 993, "<local>"],
+    ["<LOCAL>:993", "intranet", 587, "<LOCAL>:993"],
+    // Lists.
+    ["localhost, 127.0.0.1", host, 993, null],
+    ["localhost,  example.org ,uni-graz.at", host, 993, "uni-graz.at"],
+    ["localhost example.org\tuni-graz.at", host, 993, "uni-graz.at"],
+    [",,", host, 993, null],
+    ["", host, 993, null],
+    // IP filters apply to IP hosts only.
+    ["127.0.0.2", "127.0.0.2", 993, "127.0.0.2"],
+    ["127.0.0.0/8", "127.0.0.2", 993, "127.0.0.0/8"],
+    ["127.0.0.0/8:993", "127.0.0.2", 993, "127.0.0.0/8:993"],
+    ["127.0.0.0/8:587", "127.0.0.2", 993, null],
+    ["10.0.0.0/8", "127.0.0.2", 993, null],
+    ["127.0.0.0/8", host, 993, null],
+    ["0.0.0.0/0", "127.0.0.2", 993, null],
+    ["127.0.0.2/", "127.0.0.2", 993, "127.0.0.2/"],
+    ["[::1]", "::1", 993, "[::1]"],
+    ["[::1]:993", "::1", 993, "[::1]:993"],
+    ["[::1]:587", "::1", 993, null],
+    ["[2001:db8::]/32", "2001:db8:1::5", 993, "[2001:db8::]/32"],
+    ["[2001:db8::]/32", "2001:db9::5", 993, null],
+    ["[::ffff:127.0.0.0]/104", "127.0.0.2", 993, "[::ffff:127.0.0.0]/104"],
+  ]) assert.equal(policy.bypassedBy(list, target, port), expected, `${JSON.stringify(list)} for ${target}:${port}`);
 });

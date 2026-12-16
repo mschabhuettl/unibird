@@ -1272,3 +1272,22 @@ test("a \"No proxy for\" entry stored before the start covers a candidate and cl
   assert.equal((await f.api.inspect()).bypass, "mail.test:993");
   assert.ok(closed > 0);
 });
+test("removing a \"No proxy for\" entry closes connections opened direct meanwhile before it counts as recovered", async () => {
+  const f = fixture({ initial: [["network.proxy.no_proxies_on", "mail.test"]] });
+  let closed = 0;
+  f.incoming.closeCachedConnections = () => { closed++; };
+  f.prefs.set("network.proxy.no_proxies_on", "");
+  f.proxyListChanged();
+  assert.ok(closed > 0, "a connection opened direct during the exception stayed");
+  assert.equal((await f.api.inspect()).bypass, null);
+});
+test("a mapping whose connections could not be closed is closed and stored at the next check", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  let refuse = true, closed = 0, writes = 0;
+  f.incoming.closeCachedConnections = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } closed++; };
+  f.services.prefs.savePrefFile = () => { writes++; };
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  try { f.changed("mail.identity.id1.useremail"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(closed > 0 && writes > 0, `closed ${closed}, written ${writes}`);
+});

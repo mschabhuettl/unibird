@@ -267,5 +267,8 @@
         "content": "$1"
       }
     }
+  },
+  "tunnel_running": {
+    "message": "tunnel up, mail still goes direct"
   }
 }

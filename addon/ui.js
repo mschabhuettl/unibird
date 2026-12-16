@@ -19,12 +19,13 @@ async function render(rescan = false) {
   const status = document.getElementById("status");
   if (status) {
     const symbol = view.key === "connected" ? "●" : view.key === "signing_in" ? "◷" : view.key === "error" ? "⚠" : "○";
-    status.textContent = `${symbol} ${t(view.key)}`;
+    // A "No proxy for" entry first: mail goes direct whatever the tunnel does.
+    status.textContent = view.bypass ? `⚠ ${t("bypassed")}; ${t(view.key === "connected" ? "tunnel_running" : view.key)}` : `${symbol} ${t(view.key)}`;
     document.getElementById("address").textContent = view.address || t("no_selection");
     document.getElementById("checked").textContent = t("last_check") + " " + (view.checked ? new Date(view.checked).toLocaleTimeString() : t("never"));
     document.getElementById("expires").textContent = view.key === "connected" ?
       (view.expires ? t("session_until") + " " + new Date(view.expires).toLocaleString() : t("session_unknown")) : "";
-    document.getElementById("error").textContent = view.key === "bypassed" ? browser.i18n.getMessage("bypassed_help", [view.entry]) :
+    document.getElementById("error").textContent = view.bypass ? browser.i18n.getMessage("bypassed_help", [view.bypass]) :
       view.error ? t(view.error) : "";
     const action = document.getElementById("primary");
     action.dataset.action = view.stopPending || ["connected", "signing_in"].includes(view.key) ? "disconnect" : "connect";

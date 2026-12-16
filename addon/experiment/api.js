@@ -70,7 +70,13 @@ function bypassEntry() {
   }
   return null;
 }
-const proxyListObserver = { observe() { if (bypassEntry()) closeIncoming(); } };
+// Closed when an entry comes and when it goes: a connection opened direct meanwhile must not stay.
+let bypassedBefore = null;
+const proxyListObserver = { observe() {
+  const now = bypassEntry();
+  if (now || bypassedBefore) closeIncoming();
+  bypassedBefore = now;
+} };
 
 function closeIncoming() {
   if (!mapping) return;
@@ -274,6 +280,9 @@ function protectCandidates(starting = false) {
   // Thunderbird may have opened one before the add-on started.
   if (rules.length || mapping) {
     const changed = unsaved || JSON.stringify(next) !== JSON.stringify(mapping);
+    // Marked before anything is published: until closing and saving went through, the next check
+    // does both again.
+    if (changed) unsaved = true;
     mapping = next;
     if (changed || starting) closeIncoming();
     if (changed) save();
@@ -460,7 +469,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     }
     if (recorded) save();
     protectCandidates(true);
-    if (bypassEntry()) closeIncoming();
+    bypassedBefore = bypassEntry();
+    if (bypassedBefore) closeIncoming();
     Services.prefs.addObserver(NO_PROXY, proxyListObserver);
     Services.prefs.addObserver("mail.", preferenceObserver);
     MailServices.accounts.addIncomingServerListener(serverListener);

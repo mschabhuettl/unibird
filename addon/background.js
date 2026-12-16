@@ -240,10 +240,11 @@ async function refreshOnce() {
 }
 
 // An entry of Thunderbird's "No proxy for" list that covers a university endpoint sends its mail
-// direct whatever the tunnel does: shown instead of connected or disconnected until it is gone.
+// direct whatever the tunnel does: a warning beside the state, which stays for actions, until the
+// entry is gone. Mail is never shown connected meanwhile.
 async function bypassed() {
   const { bypass } = await browser.unibird.inspect();
-  if (bypass && ["connected", "disconnected", "expired"].includes(state.key)) state = { ...state, key: "bypassed", entry: bypass };
+  state = { ...state, bypass };
   return state;
 }
 function refresh() {
@@ -374,7 +375,7 @@ browser.compose.onBeforeSend.addListener(async (tab, details) => {
   if (!chosen?.identities.some(identity => identity.id === details.identityId && identity.tunnelled)) return {};
   try {
     await refresh();
-    if (state.key === "connected") return {};
+    if (state.key === "connected" && !state.bypass) return {};
     await browser.windows.create({ url: "blocked.html", type: "popup", width: 440, height: 240 });
   } catch (_) { /* A failed notice must still cancel the send. */ }
   return { cancel: true };
@@ -384,8 +385,9 @@ browser.compose.onBeforeSend.addListener(async (tab, details) => {
 const BADGES = { connected: ["✓", "#2e7d32"], signing_in: ["…", "#9a6700"], disconnected: ["", ""], disabled: ["", ""] };
 let shown = null;
 function showState() {
-  if (state.key === shown) return;
-  shown = state.key;
+  const key = state.bypass ? "bypassed" : state.key;
+  if (key === shown) return;
+  shown = key;
   const [text, color] = BADGES[shown] ?? ["!", "#c62828"];
   browser.browserAction.setBadgeText({ text }).catch(() => {});
   if (color) browser.browserAction.setBadgeBackgroundColor({ color }).catch(() => {});

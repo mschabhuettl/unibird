@@ -662,22 +662,44 @@ test("only the fetch right after connecting may ask for a password", async () =>
   await f.listeners.alarm({ name: "mail" });
   assert.deepEqual(f.counters.fetches, [true, false]);
 });
-test("a \"No proxy for\" entry shows as its own state, also disconnected; connecting never ends connected; mail is held", async () => {
+test("a \"No proxy for\" entry is a warning beside the state: never shown connected, disconnect stays possible, mail held, no extra probes", async () => {
   const f = fixture();
   await tick();
   f.hooks.bypass = ".uni-graz.at";
   let view = await f.listeners.message({ action: "refresh" });
-  assert.equal(view.key, "bypassed");
-  assert.equal(view.entry, ".uni-graz.at");
+  assert.equal(view.bypass, ".uni-graz.at", "no warning while disconnected");
+  f.run("showState()");
+  await tick();
+  assert.equal(f.counters.badge, "!");
+  assert.equal(f.counters.title, "UniBird: bypassed");
   f.signInWith(async () => { f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] }); return "session"; });
   await f.listeners.message({ action: "connect" });
   for (let i = 0; i < 50 && f.counters.signIns === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
   await new Promise(resolve => setTimeout(resolve, 100));
   view = await f.listeners.message({ action: "refresh" });
-  assert.equal(view.key, "bypassed", "connected although the entry stands");
+  // The tunnel's own state stays for actions: it can be ended.
+  assert.equal(view.key, "connected");
+  assert.equal(view.bypass, ".uni-graz.at");
+  f.run("showState()");
+  await tick();
+  assert.equal(f.counters.badge, "!", "the button showed connected");
   assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true, "university mail was sent");
-  // The entry removed: the next check is connected, without a restart.
+  // A fresh tunnel is not probed again at every check.
+  const probes = f.counters.ports.length;
+  await f.listeners.message({ action: "refresh" });
+  assert.equal(f.counters.ports.length, probes, "a fresh tunnel was probed again");
+  // The entry removed: connected, without a restart.
   f.hooks.bypass = null;
   view = await f.listeners.message({ action: "refresh" });
   assert.equal(view.key, "connected");
+  assert.equal(view.bypass, null);
+});
+test("the \"No proxy for\" warning stands in every state, also before an account is confirmed", async () => {
+  const f = fixture();
+  await tick();
+  f.hooks.bypass = "uni-graz.at";
+  f.removeAccount();
+  const view = await f.listeners.message({ action: "refresh" });
+  assert.equal(view.key, "account_missing");
+  assert.equal(view.bypass, "uni-graz.at");
 });

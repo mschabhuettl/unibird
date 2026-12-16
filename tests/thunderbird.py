@@ -442,13 +442,13 @@ class Suite:
         records = self.records(output)
         assert not [r for r in records if "error" in r], records
         shown = next(r for r in records if "bypassed" in r)
-        assert shown == {"bypassed": "bypassed", "entry": UNI, "badge": "!", "title": "UniBird: Proxy exception: mail goes direct"}, shown
+        assert shown == {"bypassed": UNI, "key": "disconnected", "badge": "!", "title": "UniBird: Proxy exception: mail goes direct"}, shown
         first, second = [r["checkMail"] for r in records if "checkMail" in r]
         removed = next(r["removed"] for r in records if "removed" in r)
         uni = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI]
         # The probe of setPort goes through the tunnel on its own socket, before checkMail; after it nothing may arrive.
         assert not [e for e in uni if first < e["time"] < removed], f"{label}: the add-on fetched while the entry stood: {uni}"
-        assert next(r["recovered"] for r in records if "recovered" in r) != "bypassed", records
+        assert next(r["recovered"] for r in records if "recovered" in r) is None, records
         after = [e for e in uni if e["time"] > second]
         assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: no fetch through the tunnel after the entry went: {uni}"
         print(f"PASS {label}: entry {UNI} in \"No proxy for\": state Proxy exception with badge !, no fetch and nothing at the "

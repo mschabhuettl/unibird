@@ -444,15 +444,35 @@ test("the popup says where the helper comes from when it is missing", async () =
   await vm.runInContext("render()", context);
   assert.equal(ids.helperHint.hidden, true);
 });
-test("the popup names the \"No proxy for\" entry and where to remove it", async () => {
+test("the popup names the \"No proxy for\" entry and keeps the tunnel's own action", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
   const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  let view = { key: "connected", bypass: ".uni-graz.at", candidates: [] };
   const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name },
-    runtime: { sendMessage: async () => ({ key: "bypassed", entry: ".uni-graz.at", candidates: [] }) } };
+    runtime: { sendMessage: async () => view } };
   const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
   const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
   for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
   await settle();
   assert.equal(ids.error.textContent, "bypassed_help:.uni-graz.at");
-  assert.equal(ids.primary.disabled, false, "connecting must stay possible");
+  assert.ok(!ids.status.textContent.includes(" connected"), `shown as connected: ${ids.status.textContent}`);
+  assert.equal(ids.primary.dataset.action, "disconnect", "a running tunnel could not be ended");
+  view = { key: "disconnected", bypass: ".uni-graz.at", candidates: [] };
+  await vm.runInContext("render()", context);
+  assert.equal(ids.primary.dataset.action, "connect");
+  assert.equal(ids.primary.disabled, false);
+});
+test("the secret of the source not chosen is neither stored nor sent", async () => {
+  const local = await options({ autoLogin: true, otpSource: "twofa" }, null, null);
+  Object.assign(local.elements, { autoLogin: { checked: true }, otpSource: { value: "local" }, otpSecret: { value: "JBSWY3DPEHPK3PXP" },
+    twofaBase: { value: "https://2fa.example" }, twofaToken: { value: "token-not-chosen" }, twofaId: { value: "3" }, trustDevice: { value: "no" }, autoConsent: { checked: true } });
+  await local.save();
+  assert.equal(local.vault.twofa, null, "the 2FAuth token was stored");
+  assert.deepEqual(local.requested, [], "access to the 2FAuth server was asked for");
+  const twofa = await options({ autoLogin: true, otpSource: "local" }, null, null);
+  Object.assign(twofa.elements, { autoLogin: { checked: true }, otpSource: { value: "twofa" }, otpSecret: { value: "JBSWY3DPEHPK3PXP" },
+    twofaBase: { value: "https://2fa.example" }, twofaToken: { value: "token" }, twofaId: { value: "3" }, trustDevice: { value: "no" }, autoConsent: { checked: true } });
+  await twofa.save();
+  assert.equal(twofa.vault.totp, null, "the secret for computed codes was stored");
+  assert.equal(JSON.parse(twofa.vault.twofa).base, "https://2fa.example");
 });
