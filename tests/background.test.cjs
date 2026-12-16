@@ -776,3 +776,10 @@ test("the view says the own tunnel runs also when its route check fails", async 
   assert.equal(view.key, "error");
   assert.equal(view.running, true);
 });
+test("the popup's view carries the \"No proxy for\" warning", async () => {
+  const f = fixture();
+  await tick();
+  f.hooks.bypass = "mail.test";
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.message({ action: "view" })).bypass, "mail.test");
+});

@@ -43,8 +43,16 @@ class WorkDirectoryTest(unittest.TestCase):
                 os.utime(stranger / "FAILED", (1, 1))
             for _ in range(5):
                 suite.finish_work(suite.work_directory(parent), passed=False)
+            # A link named like a run, pointing at a failed-looking directory elsewhere.
+            elsewhere = Path(parent) / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / suite.RUN_MARK).write_text("failed\n")
+            (base / "run-linkedxx").symlink_to(elsewhere)
+            for _ in range(5):
+                suite.finish_work(suite.work_directory(parent), passed=False)
             for stranger in strangers:
                 self.assertTrue(stranger.is_dir(), stranger.name)
+            self.assertTrue(elsewhere.is_dir())
 
     def test_a_linked_parent_is_refused(self):
         with tempfile.TemporaryDirectory() as parent:

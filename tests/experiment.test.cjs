@@ -71,7 +71,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   // A connection to the dead port: the listener must take it and close it at once.
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
-    watching: () => ({ observer: observer !== null, servers: serverListener !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts, windows, ci, services };
+    watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -456,7 +456,7 @@ test("a university account set up while the add-on runs is blocked once its serv
   assert.deepEqual(JSON.parse(JSON.stringify(mapping.rules)), [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }]);
   assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false);
   f.extension.onShutdown(false);
-  assert.deepEqual(plain(f.watching()), { observer: false, servers: false }, "observer or server listener left after shutdown");
+  assert.deepEqual(plain(f.watching()), { observer: false, servers: false, proxyList: false }, "observer or server listener left after shutdown");
 });
 // The confirmation covers the account's endpoints (host, port and TLS), not its list of identities.
 const stored = f => JSON.parse(f.prefs.get("extensions.unibird.mapping"));
@@ -1626,4 +1626,40 @@ test("changes told of before or during two decisions and held at any later call 
   for (const item of report) assert.ok(item.cells > 100, `${item.name}: only ${item.cells} cells had all events`);
   assert.deepEqual(report.map(({ name, faulty, sample }) => ({ name, faulty, sample })), report.map(({ name }) => ({ name, faulty: 0, sample: "" })),
     JSON.stringify(report.map(({ name, calls, cells }) => ({ name, calls, cells }))));
+});
+test("a change of the \"No proxy for\" list is told after the connections are closed, and also when closing failed", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  let closed = 0, refuse = false;
+  const seen = [];
+  f.incoming.closeCachedConnections = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } closed++; };
+  f.api.onBypassChanged.addListener(() => { seen.push(closed); });
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  f.proxyListChanged();
+  assert.deepEqual(seen, [1], "told before the connections were closed");
+  refuse = true;
+  f.prefs.set("network.proxy.no_proxies_on", "");
+  try { f.proxyListChanged(); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  assert.equal(seen.length, 2, "a failed close was not told");
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("the \"No proxy for\" observer and the background's listener go at shutdown", async () => {
+  const f = fixture();
+  let told = 0;
+  const listener = () => { told++; };
+  f.api.onBypassChanged.addListener(listener);
+  f.api.onBypassChanged.removeListener(listener);
+  f.proxyListChanged();
+  assert.equal(told, 0, "a removed listener was still told");
+  f.extension.onShutdown(true);
+  assert.equal(f.watching().proxyList, false, "the observer stayed after shutdown");
+});
+test("a change of the \"No proxy for\" list closes only servers on the mapping's hosts", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  let foreign = 0;
+  f.accounts[1].incomingServer.closeCachedConnections = () => { foreign++; };
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  f.proxyListChanged();
+  assert.equal(foreign, 0);
 });
