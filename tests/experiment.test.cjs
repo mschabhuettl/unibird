@@ -1523,18 +1523,35 @@ test("a close that failed when the \"No proxy for\" entry went is done at the ne
   else assert.equal(stored(f).accountId, null, "no candidates' mapping");
   f.prefs.set("network.proxy.no_proxies_on", "mail.test");
   f.proxyListChanged();
-  let told = 0, closed = 0, refuse = true;
+  // Refused at the change and again at the inspection.
+  let told = 0, closed = 0, refusals = 2;
   f.api.onBypassChanged.addListener(() => { told++; });
-  f.incoming.closeCachedConnections = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FAILURE"); } closed++; };
+  f.incoming.closeCachedConnections = () => { if (refusals > 0) { refusals--; throw new Error("NS_ERROR_FAILURE"); } closed++; };
   f.prefs.set("network.proxy.no_proxies_on", "");
   try { f.proxyListChanged(); } catch (_) { /* Thunderbird logs a throwing observer. */ }
   assert.notEqual((await f.api.inspect()).bypass, null, "recovery counted though the connections were not closed");
+  assert.equal(refusals, 0);
   // No other notification comes: the close is queued by itself.
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(closed > 0, "the close was never done again");
   assert.equal((await f.api.inspect()).bypass, null);
   assert.ok(told >= 2, "the recovery was not told");
   }
+});
+test("a close that failed twice after the \"No proxy for\" entry went is done again at the regular inspection", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  f.proxyListChanged();
+  let refusals = 2, closed = 0;
+  f.incoming.closeCachedConnections = () => { if (refusals > 0) { refusals--; throw new Error("NS_ERROR_FAILURE"); } closed++; };
+  f.prefs.set("network.proxy.no_proxies_on", "");
+  try { f.proxyListChanged(); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(refusals, 0, "the queued close was not tried");
+  const { bypass } = await f.api.inspect();
+  assert.ok(closed > 0, "the close was not done again at the inspection");
+  assert.equal(bypass, null, "the warning stayed after the close went through");
 });
 test("a change of the \"No proxy for\" list closes nothing while the mapping is switched off", async () => {
   const f = fixture();

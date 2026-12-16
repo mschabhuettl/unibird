@@ -97,6 +97,14 @@ const proxyListObserver = { observe() {
   }
 } };
 
+// Connections that could not be closed after a change of the "No proxy for" list, tried again.
+function closeAgain() {
+  if (!closePending) return;
+  closeIncoming();
+  closePending = false;
+  tellBypass();
+}
+
 function closeIncoming() {
   if (!mapping) return;
   for (const server of MailServices.accounts.allServers) {
@@ -324,11 +332,7 @@ function check() {
   pending = false;
   failed = false;
   try {
-    if (closePending) {
-      closeIncoming();
-      closePending = false;
-      tellBypass();
-    }
+    closeAgain();
     protectCandidates();
     validateMapping();
   } catch (error) {
@@ -585,6 +589,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
         return list;
       },
       async inspect() {
+        // A close still failing keeps the warning; the filter blocks meanwhile.
+        try { closeAgain(); } catch (_) { /* Tried again at the next check or inspection. */ }
         return { mapping, valid: validateMapping(), bypass: bypassEntry() };
       },
       async choose(accountId, enabled) {
