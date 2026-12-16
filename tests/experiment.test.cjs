@@ -1614,6 +1614,18 @@ test("while a check is held, the confirmed account's server whose name cannot be
   Object.defineProperty(f.incoming, "hostName", { configurable: true, writable: true, value: "mail.test" });
   await new Promise(resolve => setImmediate(resolve));
 });
+test("a check that fails when queued and again before a decision, with none queued any more, blocks a university endpoint no rule covers", async () => {
+  const f = fixture();
+  f.changed("mail.smtpserver.smtp1.port");
+  let refusals = 2;
+  f.reads.hook = () => { if (refusals > 0) { refusals--; failing(); } };
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(refusals, 1, "the queued check did not run");
+  assert.equal(await direct(f, 2700), false, "a failed check with none queued let a university endpoint go direct");
+  assert.equal(refusals, 0, "the decision did not check first");
+  f.reads.hook = null;
+  assert.equal(await direct(f, 2700), true, "still blocked after a check went through");
+});
 // Across two decisions, before the queued check: one or two changes, each told of at one call and
 // held at a later one. A decision for a new endpoint that returns direct after its change was held
 // is a fault; once the queued checks ran, nothing outside the rules stays blocked. A change is an
