@@ -114,7 +114,7 @@
     "message": "By default you sign in yourself on the university page. UniBird neither reads nor stores the password or the one-time code."
   },
   "helper_help": {
-    "message": "The Linux helper requires openconnect and ocproxy (or tunsocks). Installation instructions are included in the helper package."
+    "message": "UniBird connects through a small helper program on this computer, which runs the VPN connection. It is available for Linux on the UniBird release page, with installation instructions; it needs the programs openconnect and ocproxy."
   },
   "session_ended": {
     "message": "The university connection has ended. Sign in again when you want to use university mail."
@@ -244,5 +244,17 @@
   },
   "auto_code_refused_clock": {
     "message": "The computed one-time code was refused twice. Check this computer's clock (automatic time) and the stored secret. Please sign in yourself in the open window."
+  },
+  "choice_saved_on": {
+    "message": "Saved. UniBird now sends this account's mail through the university VPN; connect with the UniBird button in the toolbar."
+  },
+  "choice_saved_off": {
+    "message": "Saved. UniBird is off for this account; its mail goes without the VPN."
+  },
+  "helper_where": {
+    "message": "UniBird needs its helper program on this computer. It is on the release page, with instructions."
+  },
+  "releases": {
+    "message": "Open release page"
   }
 }

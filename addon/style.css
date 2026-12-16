@@ -15,4 +15,5 @@ small { display: block; color: GrayText; }
 footer { margin-top: 20px; font-size: 12px; }
 h2 { font-size: 18px; margin: 28px 0 8px; }
 input:not([type="checkbox"]) { font: inherit; padding: 8px; width: 100%; box-sizing: border-box; border: 1px solid GrayText; border-radius: 6px; }
+fieldset { border: 0; margin: 0; padding: 0; }
 .warning { border-left: 4px solid currentColor; padding-left: 10px; font-weight: 600; }

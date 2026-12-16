@@ -114,7 +114,7 @@
     "message": "Standardmäßig meldest du dich auf der Universitätsseite selbst an. UniBird liest und speichert dabei weder Kennwort noch Einmalcode."
   },
   "helper_help": {
-    "message": "Der Linux-Helfer benötigt openconnect und ocproxy (alternativ tunsocks). Die Installationsanleitung liegt dem Helferpaket bei."
+    "message": "UniBird verbindet über ein kleines Helferprogramm auf diesem Rechner, das die VPN-Verbindung herstellt. Es gibt es für Linux auf der Release-Seite von UniBird, mit Installationsanleitung; es braucht die Programme openconnect und ocproxy."
   },
   "session_ended": {
     "message": "Die Uni-Verbindung ist beendet. Melde dich erneut an, wenn du Uni-Mail verwenden möchtest."
@@ -244,5 +244,17 @@
   },
   "auto_code_refused_clock": {
     "message": "Der berechnete Einmalcode wurde zweimal abgelehnt. Prüfe die Uhrzeit dieses Rechners (automatische Zeiteinstellung) und das hinterlegte Geheimnis. Bitte melde dich im geöffneten Fenster selbst an."
+  },
+  "choice_saved_on": {
+    "message": "Gespeichert. UniBird schickt die Mail dieses Kontos jetzt durch das Uni-VPN; verbinden über die UniBird-Schaltfläche in der Symbolleiste."
+  },
+  "choice_saved_off": {
+    "message": "Gespeichert. UniBird ist für dieses Konto aus; seine Mail geht ohne VPN."
+  },
+  "helper_where": {
+    "message": "UniBird braucht sein Helferprogramm auf diesem Rechner. Es liegt mit Anleitung auf der Release-Seite."
+  },
+  "releases": {
+    "message": "Release-Seite öffnen"
   }
 }

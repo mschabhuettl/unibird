@@ -32,11 +32,14 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
     compose: { onBeforeSend: event("send") },
     storage: { local: { get: async () => { const value = stored; if (hooks.get) { const hook = hooks.get; hooks.get = null; await hook(); } return value; }, set: async values => { if (hooks.refuseSet) throw new Error("storage refused"); counters.saved.push(values); } } },
     alarms: { onAlarm: event("alarm"), create: async name => { counters.alarms.push(name); } },
+    browserAction: { setBadgeText: async ({ text }) => { counters.badge = text; }, setBadgeBackgroundColor: async ({ color }) => { counters.badgeColor = color; },
+      setTitle: async ({ title }) => { counters.title = title; } },
   };
   const clock = { offset: 0 };
   class FixtureDate extends Date { static now() { return Date.now() + clock.offset; } }
   const context = vm.createContext({ Date: FixtureDate, browser, window: { location: { href: "moz-extension://fixture/background.html" } },
     setTimeout: (callback, ms) => { const timer = setTimeout(callback, ms); timer.unref(); return timer; },
+    setInterval: (callback, ms) => { counters.intervals = [...(counters.intervals || []), ms]; const timer = setInterval(callback, ms); timer.unref(); return timer; },
     clearTimeout, console, crypto: globalThis.crypto, AbortController, AbortSignal, URL, Gateway: { signIn: async (_window, signal, driver) => { counters.signIns++; counters.drivers.push(driver); if (signInResult) return signInResult(); return new Promise((resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("login_cancelled"))); }); } } });
   for (const file of ["university.js", "policy.js", "autologin.js", "background.js"]) vm.runInContext(fs.readFileSync(`addon/${file}`, "utf8"), context);
   // An options page's port: lock and unlock as the page sends them, close as the page closing.
@@ -628,4 +631,24 @@ test("a refused confirmation shows the account's state at once, not a disconnect
   f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false });
   await assert.rejects(Promise.resolve(f.listeners.message({ action: "choose", accountId: "account1", enabled: true })));
   assert.equal((await f.listeners.message({ action: "view" })).key, "account_missing");
+});
+test("the toolbar button shows the state as badge and title", async () => {
+  const f = fixture();
+  await tick();
+  assert.ok(f.counters.intervals?.includes(1000), "the button is not kept up to date");
+  for (const [key, badge] of [["connected", "✓"], ["signing_in", "…"], ["error", "!"], ["helper_missing", "!"], ["expired", "!"],
+    ["reconfirm", "!"], ["account_missing", "!"], ["in_use", "!"], ["disconnected", ""], ["disabled", ""]]) {
+    f.run(`state = { key: ${JSON.stringify(key)}, checked: Date.now(), expires: null, error: null }; showState();`);
+    await tick();
+    assert.equal(f.counters.badge, badge, key);
+    assert.equal(f.counters.title, `UniBird: ${key}`, key);
+  }
+});
+test("the popup's releases button opens the release page", async () => {
+  const f = fixture();
+  await tick();
+  let opened = null;
+  f.browser.windows.openDefaultBrowser = async url => { opened = url; };
+  await f.listeners.message({ action: "releases" });
+  assert.equal(opened, "https://github.com/mschabhuettl/unibird/releases");
 });

@@ -17,10 +17,12 @@ async function options(stored = {}, otp = null, token = null) {
   const error = { textContent: "" };
   const otpStatus = { textContent: "" };
   const otpDelete = { hidden: false, addEventListener: (_, listener) => { deleteClick = listener; } };
-  const auto = { elements, addEventListener: (_, listener) => { submit = listener; } };
+  const listeners = {};
+  const auto = { elements, addEventListener: (type, listener) => { listeners[type] = listener; if (type === "submit") submit = listener; } };
+  const twofaFields = { hidden: false, disabled: false }, localFields = { hidden: false, disabled: false };
   const document = {
     documentElement: {}, querySelectorAll: () => [],
-    getElementById: id => ({ auto, error, otpStatus, otpDelete })[id] || null,
+    getElementById: id => ({ auto, error, otpStatus, otpDelete, twofaFields, localFields })[id] || null,
   };
   const browser = {
     i18n: { getMessage: key => key },
@@ -57,7 +59,7 @@ async function options(stored = {}, otp = null, token = null) {
   await settle();
   const save = async () => { handling = true; const done = submit({ preventDefault() {} }); handling = false; await done; };
   const remove = async () => { await deleteClick(); };
-  return { browser, elements, storage, requested, removed, error, save, vault, otpStatus, otpDelete, remove };
+  return { browser, elements, storage, requested, removed, error, save, vault, otpStatus, otpDelete, remove, listeners, twofaFields, localFields };
 }
 
 test("switching on asks for the 2FAuth host without its port and stores the settings", async () => {
@@ -300,7 +302,7 @@ test("a refused save does not stop a running sign-in", async () => {
 test("popup and choice say that an account with a new mail server needs confirming again", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "",
     options: [], add(option) { this.options.push(option); }, replaceChildren(...options) { this.options = options; }, addEventListener() {} });
-  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "accounts", "enabled", "empty", "choice"].map(id => [id, element()]));
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "accounts", "enabled", "empty", "choice"].map(id => [id, element()]));
   const view = { key: "reconfirm", selected: "account1", enabled: true, candidates: [{ id: "account1", name: "Uni", host: "mail.test", outside: [], error: null,
     reconfirm: true, identities: [{ id: "id1", email: "test@edu.uni-graz.at" }] }] };
   const browser = { i18n: { getMessage: key => key }, runtime: { sendMessage: async () => view } };
@@ -380,4 +382,65 @@ test("an identity without an address does not keep the choice from being listed"
   for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
   await settle();
   assert.equal(ids.accounts.options[1]?.text, "test@edu.uni-graz.at (Uni, mail.test)");
+});
+test("only the fields of the chosen code source are shown and sent", async () => {
+  const f = await options({ otpSource: "local" });
+  assert.deepEqual([f.twofaFields.hidden, f.twofaFields.disabled, f.localFields.hidden, f.localFields.disabled], [true, true, false, false]);
+  f.elements.otpSource.value = "twofa";
+  f.listeners.change?.({ target: f.elements.otpSource });
+  assert.deepEqual([f.twofaFields.hidden, f.twofaFields.disabled, f.localFields.hidden, f.localFields.disabled], [false, false, true, true]);
+  const fresh = await options();
+  assert.deepEqual([fresh.twofaFields.hidden, fresh.localFields.hidden], [false, true], "the stored default source shows the other fields");
+});
+function chooser(choose) {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: true, value: "",
+    options: [], add(option) { this.options.push(option); }, replaceChildren(...options) { this.options = options; }, addEventListener(type, fn) { this.listeners[type] = fn; }, listeners: {} });
+  const ids = Object.fromEntries(["accounts", "enabled", "empty", "choice", "error", "chosen"].map(id => [id, element()]));
+  let views = 0;
+  const view = () => ({ key: "disconnected", selected: "account1", enabled: true, candidates: [{ id: "account1", name: "Uni", host: "mail.test", outside: [], error: null,
+    reconfirm: views === 1, identities: [{ id: "id1", email: "test@edu.uni-graz.at" }] }] });
+  const browser = { i18n: { getMessage: key => key }, runtime: { sendMessage: async message => {
+    if (message.action === "choose") return choose(message);
+    views++;
+    return view();
+  } } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function (text, value) { this.text = text; this.value = value; }, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  return ids;
+}
+test("confirming an account says so beside the choice and lists the accounts again", async () => {
+  const ids = chooser(async () => ({}));
+  await settle();
+  ids.accounts.value = "account1";
+  await ids.choice.listeners.submit({ preventDefault() {} });
+  await settle();
+  assert.equal(ids.chosen.textContent, "choice_saved_on");
+  assert.equal(ids.accounts.options[1].text, "test@edu.uni-graz.at (Uni, mail.test)", "the list was not read again");
+  ids.enabled.checked = false;
+  await ids.choice.listeners.submit({ preventDefault() {} });
+  await settle();
+  assert.equal(ids.chosen.textContent, "choice_saved_off");
+});
+test("a refused confirmation says so beside the choice", async () => {
+  const ids = chooser(async () => { throw new Error("account_missing"); });
+  await settle();
+  ids.accounts.value = "account1";
+  await ids.choice.listeners.submit({ preventDefault() {} });
+  await settle();
+  assert.equal(ids.chosen.textContent, "setup_error");
+});
+test("the popup says where the helper comes from when it is missing", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  let key = "helper_missing";
+  const browser = { i18n: { getMessage: name => name }, runtime: { sendMessage: async () => ({ key, candidates: [] }) } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  assert.equal(ids.helperHint.hidden, false);
+  key = "disconnected";
+  await vm.runInContext("render()", context);
+  assert.equal(ids.helperHint.hidden, true);
 });

@@ -29,6 +29,7 @@ async function render(rescan = false) {
     action.dataset.action = view.stopPending || ["connected", "signing_in"].includes(view.key) ? "disconnect" : "connect";
     action.textContent = t(view.key === "expired" ? "sign_again" : action.dataset.action);
     action.disabled = ["account_missing", "reconfirm", "helper_missing", "disabled"].includes(view.key);
+    document.getElementById("helperHint").hidden = view.key !== "helper_missing";
   }
   const select = document.getElementById("accounts");
   if (select && (rescan || !select.dataset.loaded)) {
@@ -53,10 +54,14 @@ async function render(rescan = false) {
 }
 document.getElementById("choice")?.addEventListener("submit", async event => {
   event.preventDefault();
+  // Said beside the choice, and the list read again: a hint it showed may be gone.
+  const chosen = document.getElementById("chosen");
+  const enabledNow = document.getElementById("enabled").checked;
   try {
-    await send("choose", { accountId: document.getElementById("accounts").value, enabled: document.getElementById("enabled").checked });
-    notice("saved");
-  } catch (_) { notice("setup_error"); }
+    await send("choose", { accountId: document.getElementById("accounts").value, enabled: enabledNow });
+    chosen.textContent = t(enabledNow ? "choice_saved_on" : "choice_saved_off");
+  } catch (_) { chosen.textContent = t("setup_error"); }
+  await render(true).catch(() => {});
 });
 const auto = document.getElementById("auto");
 if (auto) {
@@ -78,6 +83,15 @@ if (auto) {
     if (pattern) await browser.permissions.remove({ origins: [pattern] });
     auto.elements.twofaBase.value = auto.elements.twofaId.value = auto.elements.twofaToken.value = "";
   };
+  // Only the chosen source's fields are shown; the others are disabled, so they hold nothing up.
+  const showSource = () => {
+    const local = auto.elements.otpSource.value === "local";
+    for (const [id, hide] of [["twofaFields", local], ["localFields", !local]]) {
+      const group = document.getElementById(id);
+      group.hidden = group.disabled = hide;
+    }
+  };
+  auto.addEventListener("change", event => { if (event.target === auto.elements.otpSource) showSource(); });
   browser.storage.local.get(["autoLogin", "trustDevice", "twofa", "otpSource"]).then(stored => {
     saved = stored.twofa || null;
     active = stored.autoLogin === true;
@@ -87,6 +101,7 @@ if (auto) {
     auto.elements.otpSource.value = stored.otpSource === "local" ? "local" : "twofa";
     auto.elements.twofaBase.value = stored.twofa?.base || "";
     auto.elements.twofaId.value = stored.twofa?.id || "";
+    showSource();
   });
   showOtp().catch(() => {});
   // Every change runs under the background's settings lock: one options page at a time, and

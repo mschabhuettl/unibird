@@ -373,6 +373,19 @@ browser.compose.onBeforeSend.addListener(async (tab, details) => {
   return { cancel: true };
 });
 
+// The toolbar button shows the state, whichever path changed it: a badge and the state as title.
+const BADGES = { connected: ["✓", "#2e7d32"], signing_in: ["…", "#9a6700"], disconnected: ["", ""], disabled: ["", ""] };
+let shown = null;
+function showState() {
+  if (state.key === shown) return;
+  shown = state.key;
+  const [text, color] = BADGES[shown] ?? ["!", "#c62828"];
+  browser.browserAction.setBadgeText({ text }).catch(() => {});
+  if (color) browser.browserAction.setBadgeBackgroundColor({ color }).catch(() => {});
+  browser.browserAction.setTitle({ title: `UniBird: ${browser.i18n.getMessage(shown)}` }).catch(() => {});
+}
+setInterval(showState, 1000);
+const RELEASES = "https://github.com/mschabhuettl/unibird/releases";
 async function handleMessage(message) {
   switch (message.action) {
     case "view": {
@@ -394,6 +407,7 @@ async function handleMessage(message) {
     }
     case "webmail": return browser.windows.openDefaultBrowser(UNIVERSITY.gateway);
     case "guide": return browser.windows.openDefaultBrowser(UNIVERSITY.guide);
+    case "releases": return browser.windows.openDefaultBrowser(RELEASES);
     case "options": return browser.runtime.openOptionsPage();
     // The options page changes the automatic sign-in: a running one ends, the user goes on by hand.
     case "settings": settingsAbort?.abort(); return {};
@@ -401,7 +415,7 @@ async function handleMessage(message) {
   }
 }
 browser.runtime.onMessage.addListener(message => {
-  if (["view", "refresh", "connect", "disconnect", "choose", "webmail", "guide", "options", "settings"].includes(message?.action)) return handleMessage(message);
+  if (["view", "refresh", "connect", "disconnect", "choose", "webmail", "guide", "releases", "options", "settings"].includes(message?.action)) return handleMessage(message);
   return undefined;
 });
 browser.alarms.onAlarm.addListener(async alarm => {
