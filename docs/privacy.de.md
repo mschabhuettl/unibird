@@ -24,4 +24,4 @@ Das Sitzungstoken geht im Speicher über Native Messaging und einen privaten Uni
 
 Thunderbird startet den Helfer nur für `unibird@mschabhuettl.github.io` (Feld `allowed_extensions` seines Manifests); der Helfer selbst prüft das nicht. Sein Verzeichnis ist nur für dich lesbar; gegen andere Programme unter demselben Benutzer ist es keine Grenze.
 
-Der Weg zum Mailserver bleibt verschlüsselt: TLS und STARTTLS laufen von Thunderbird bis zum Mailserver, der Tunnel sieht nur verschlüsselte Daten.
+UniBird lässt die Verbindungssicherheit des Kontos, wie Thunderbird sie hat: Mit SSL/TLS oder STARTTLS läuft die Verschlüsselung von Thunderbird bis zum Mailserver, und der Tunnel sieht nur verschlüsselte Daten. Ein Konto ohne Verbindungssicherheit schickt seine Mail auch durch den Tunnel unverschlüsselt; das verhindert UniBird nicht.

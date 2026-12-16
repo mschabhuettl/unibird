@@ -24,4 +24,4 @@ The session token goes in memory via native messaging and a private Unix socket 
 
 Thunderbird starts the helper only for `unibird@mschabhuettl.github.io` (field `allowed_extensions` of its manifest); the helper itself does not check this. Its directory is readable only by you; against other programs under the same user it is not a boundary.
 
-The path to the mail server stays encrypted: TLS and STARTTLS run from Thunderbird to the mail server, and the tunnel sees only encrypted data.
+UniBird leaves the account's connection security as Thunderbird has it: with SSL/TLS or STARTTLS, encryption runs from Thunderbird to the mail server and the tunnel sees only encrypted data. An account set to no connection security sends its mail unencrypted through the tunnel as well; UniBird does not prevent that.
