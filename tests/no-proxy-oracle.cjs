@@ -225,6 +225,9 @@ function bypassed(filters, host, port) {
     if (isIpaddr !== hinfo.isIpaddr) continue;
     if (hinfo.port && hinfo.port !== port) continue;
     if (isIpaddr) {
+      // proxy_MaskIPv6Addr with mask_len beyond 128 shifts out of range, undefined behaviour; local
+      // builds cover every address, so it counts as covering.
+      if (hinfo.maskLen > 128) return true;
       const masked = maskIPv6(mapped(addr), hinfo.maskLen);
       if (masked.every((byte, index) => byte === hinfo.addr[index])) return true;
     } else if (host.length >= hinfo.name.length) {

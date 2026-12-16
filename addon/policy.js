@@ -161,6 +161,8 @@ var Policy = {
         let length = (toInteger(maskText) ?? 128) & 0xffff;
         if (length === 0) continue;
         if (network.four && length <= 32) length += 96;
+        // Beyond 128 bits proxy_MaskIPv6Addr shifts out of range, undefined in C: every address.
+        if (target && length > 128) return entry;
         if (target && masked(target.value, length) === masked(network.value, length)) return entry;
         continue;
       }

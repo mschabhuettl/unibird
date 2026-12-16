@@ -76,6 +76,13 @@ test("a \"No proxy for\" entry is matched as Thunderbird parses and applies it",
     ["[::ffff:127.0.0.0]/104", "127.0.0.2", 993, "[::ffff:127.0.0.0]/104"],
     // A scope id goes to getaddrinfo with IPv6 present, else to pr_inet_aton, which stops at white space.
     ["192.0.2.2\n%bad", "192.0.2.2", 993, "192.0.2.2\n%bad"],
+    // pr_inet_aton wants a digit only in the last part.
+    ["127.0x.0.2", "127.0.0.2", 993, "127.0x.0.2"],
+    ["0177.0.0x.2", "127.0.0.2", 993, "0177.0.0x.2"],
+    // A mask beyond 128 bits is undefined in proxy_MaskIPv6Addr: in doubt it covers every address.
+    ["10.0.0.0/129", "127.0.0.2", 993, "10.0.0.0/129"],
+    ["[2001:db8::]/200", "::1", 993, "[2001:db8::]/200"],
+    ["10.0.0.0/129", "email.uni-graz.at", 993, null],
   ]) assert.equal(policy.bypassedBy(list, target, port), expected, `${JSON.stringify(list)} for ${target}:${port}`);
 });
 test("Policy.bypassedBy agrees with a transcription of Thunderbird's parser on random lists", () => {
