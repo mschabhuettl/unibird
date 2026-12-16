@@ -48,13 +48,14 @@ function toInteger(s) {
 // pr_inet_aton: the address as an unsigned 32-bit number, or null.
 function inetAton(cp) {
   const parts = [];
-  let i = 0, c = cp[i], val;
+  let i = 0, c = cp[i], val, digit;
   const isdigit = x => x !== undefined && x >= "0" && x <= "9";
   const isxdigit = x => x !== undefined && /[0-9a-fA-F]/.test(x);
   for (;;) {
     if (!isdigit(c)) return null;
     val = 0;
-    let base = 10, digit = 0;
+    let base = 10;
+    digit = 0;
     if (c === "0") {
       c = cp[++i];
       if (c === "x" || c === "X") { base = 16; c = cp[++i]; } else { base = 8; digit = 1; }
@@ -71,7 +72,6 @@ function inetAton(cp) {
         digit = 1;
       } else break;
     }
-    if (!digit) return null;
     if (c === ".") {
       if (parts.length >= 3 || val > 0xff) return null;
       parts.push(val);
@@ -79,6 +79,7 @@ function inetAton(cp) {
     } else break;
   }
   if (c !== undefined && !" \t\n\v\f\r".includes(c)) return null;
+  if (!digit) return null;
   switch (parts.length + 1) {
     case 1: break;
     case 2: if (val > 0xffffff) return null; val = (val | (parts[0] << 24)) >>> 0; break;
@@ -140,10 +141,11 @@ function stringToV6Addr(string) {
   return bytes();
 }
 
-// PR_StringToNetAddr: { family, bytes } with IPv4 as 4 bytes, or null.
+// PR_StringToNetAddr: { family, bytes } with IPv4 as 4 bytes, or null. Text with "%" goes to
+// getaddrinfo with IPv6 present, else to the fallback; a match under either backend counts.
 function stringToNetAddr(text) {
   if (!text) return null;
-  const four = inetAton(text.includes("%") ? "" : text);
+  const four = inetAton(text);
   if (four !== null) return { family: 4, bytes: [four >>> 24, (four >>> 16) & 255, (four >>> 8) & 255, four & 255] };
   const six = stringToV6Addr(text.split("%")[0]);
   return six && { family: 6, bytes: six };

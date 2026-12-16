@@ -32,7 +32,8 @@ var Policy = {
       }
       return negate ? -value : value;
     };
-    // pr_inet_aton (BSD inet_aton): parts in decimal, octal or hex; trailing white space allowed.
+    // pr_inet_aton (BSD inet_aton): parts in decimal, octal or hex, only the last one needs a digit
+    // ("0x.1"); trailing white space allowed, with anything after it.
     const inetAton = text => {
       const parts = [];
       let at = 0;
@@ -52,7 +53,7 @@ var Policy = {
           else break;
           digit = true;
         }
-        if (!digit) return null;
+        if (!digit && text[at] !== ".") return null;
         if (text[at] !== ".") { parts.push(value); break; }
         if (parts.length >= 3 || value > 0xff) return null;
         parts.push(value);
@@ -117,11 +118,12 @@ var Policy = {
       return groups;
     };
     // PR_StringToNetAddr as a 128-bit number with IPv4 mapped, and whether it was IPv4; null for
-    // anything else. With a scope id ("%") it asks getaddrinfo, which takes no IPv4 and depends
-    // on the interfaces for IPv6; read here as IPv6 without the scope, so it counts in doubt.
+    // anything else. Text with "%" goes to getaddrinfo where IPv6 is present (IPv6 with a scope
+    // id, depending on the interfaces), else to pr_inet_aton and StringToV6Addr. Either is
+    // possible, so what either backend takes counts: pr_inet_aton, then IPv6 before the "%".
     const address = text => {
       if (!text) return null;
-      const four = text.includes("%") ? null : inetAton(text);
+      const four = inetAton(text);
       if (four !== null) return { value: (0xffffn << 32n) + BigInt(four), four: true };
       const groups = v6(text.split("%")[0]);
       return groups && { value: groups.reduce((sum, group) => (sum << 16n) + BigInt(group), 0n), four: false };
