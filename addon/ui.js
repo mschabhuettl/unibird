@@ -222,4 +222,8 @@ if (auto) {
   });
 }
 render();
-if (document.getElementById("status")) setInterval(render, 1000);
+if (document.getElementById("status")) {
+  setInterval(render, 1000);
+  // The background asks for it when the "No proxy for" warning comes or goes.
+  browser.runtime.onMessage.addListener(message => { if (message?.action === "render") render(); });
+}

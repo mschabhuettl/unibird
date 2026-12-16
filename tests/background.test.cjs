@@ -21,7 +21,7 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
   const browser = {
     i18n: { getMessage: key => key },
     runtime: { sendNativeMessage: async (_, message) => { counters.native++; counters.messages.push(message); if (noHelper) throw new Error("No such native application at.unibird.vpn"); if (statusFailure && message.action === "status") throw new Error("unavailable"); if (hooks.status && message.action === "status") { const answer = hooks.status(); if (answer) return answer; } if (message.action === "start") counters.starts++; return status; },
-      getPlatformInfo: async () => ({ os: "linux" }), onMessage: event("message"), onInstalled: event("installed"), onConnect: event("connect") },
+      getPlatformInfo: async () => ({ os: "linux" }), sendMessage: async message => { counters.broadcast = [...(counters.broadcast || []), message]; }, onMessage: event("message"), onInstalled: event("installed"), onConnect: event("connect") },
     webRequest: { onBeforeSendHeaders: event("headers") },
     accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
     unibird: { onBypassChanged: event("bypass"), inspect: async () => (hooks.inspected?.(), { mapping: { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
@@ -714,13 +714,15 @@ test("a change of the \"No proxy for\" list shows at once, and a check never sho
   f.run("showState()");
   await tick();
   assert.equal(f.counters.badge, "✓");
-  // The entry comes: told by the Experiment, shown without waiting for the next check.
+  // The entry comes: told by the Experiment, shown without waiting for the next check or the
+  // toolbar's timer, and an open window is asked to draw again.
   f.hooks.bypass = "mail.test";
+  f.counters.broadcast = [];
   f.listeners.bypass();
   await tick();
-  f.run("showState()");
-  await tick();
   assert.equal(f.counters.badge, "!", "the entry showed only at the next check");
+  assert.equal(f.counters.title, "UniBird: bypassed");
+  assert.equal(JSON.stringify(f.counters.broadcast), JSON.stringify([{ action: "render" }]));
   // A check replaces the state; the badge, shown while it asks, keeps the warning.
   const badges = [];
   f.hooks.inspected = () => { f.run("showState()"); badges.push(f.counters.badge); };
@@ -728,4 +730,21 @@ test("a change of the \"No proxy for\" list shows at once, and a check never sho
   f.hooks.inspected = null;
   await tick();
   assert.ok(!badges.includes("✓"), `shown connected during a check: ${badges}`);
+});
+test("a \"No proxy for\" entry read when connecting stands before connected is shown", async () => {
+  const f = fixture();
+  await tick();
+  // The entry came without a notice reaching the background.
+  f.hooks.bypass = "mail.test";
+  const badges = [];
+  f.hooks.inspected = () => { f.run("showState()"); badges.push(f.counters.badge); };
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && !badges.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  f.hooks.inspected = null;
+  f.run("showState()");
+  await tick();
+  assert.ok(badges.length && !badges.includes("✓"), `shown connected: ${badges}`);
+  assert.equal(f.counters.badge, "!");
 });

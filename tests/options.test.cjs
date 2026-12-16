@@ -26,7 +26,7 @@ async function options(stored = {}, otp = null, token = null) {
   };
   const browser = {
     i18n: { getMessage: key => key },
-    runtime: { sendMessage: async message => {
+    runtime: { onMessage: { addListener() {} }, sendMessage: async message => {
       if (message?.action === "settings") vault.order.push("settings");
       return { candidates: [] };
     },
@@ -305,7 +305,7 @@ test("popup and choice say that an account with a new mail server needs confirmi
   const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "accounts", "enabled", "empty", "choice"].map(id => [id, element()]));
   const view = { key: "reconfirm", selected: "account1", enabled: true, candidates: [{ id: "account1", name: "Uni", host: "mail.test", outside: [], error: null,
     reconfirm: true, identities: [{ id: "id1", email: "test@edu.uni-graz.at" }] }] };
-  const browser = { i18n: { getMessage: key => key }, runtime: { sendMessage: async () => view } };
+  const browser = { i18n: { getMessage: key => key }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
   const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
   const context = vm.createContext({ browser, document, Option: function (text, value) { this.text = text; this.value = value; }, setInterval: () => 0, console });
   for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
@@ -376,7 +376,7 @@ test("an identity without an address does not keep the choice from being listed"
   const ids = Object.fromEntries(["accounts", "enabled", "empty", "choice", "error"].map(id => [id, element()]));
   const view = { key: "disconnected", selected: null, enabled: true, candidates: [{ id: "account1", name: "Uni", host: "mail.test", outside: [], error: null,
     reconfirm: false, identities: [{ id: "id0", email: null }, { id: "id1", email: "test@edu.uni-graz.at" }] }] };
-  const browser = { i18n: { getMessage: key => key }, runtime: { sendMessage: async () => view } };
+  const browser = { i18n: { getMessage: key => key }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
   const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
   const context = vm.createContext({ browser, document, Option: function (text, value) { this.text = text; this.value = value; }, setInterval: () => 0, console });
   for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
@@ -399,7 +399,7 @@ function chooser(choose) {
   let views = 0;
   const view = () => ({ key: "disconnected", selected: "account1", enabled: true, candidates: [{ id: "account1", name: "Uni", host: "mail.test", outside: [], error: null,
     reconfirm: views === 1, identities: [{ id: "id1", email: "test@edu.uni-graz.at" }] }] });
-  const browser = { i18n: { getMessage: key => key }, runtime: { sendMessage: async message => {
+  const browser = { i18n: { getMessage: key => key }, runtime: { onMessage: { addListener() {} }, sendMessage: async message => {
     if (message.action === "choose") return choose(message);
     views++;
     return view();
@@ -434,7 +434,7 @@ test("the popup says where the helper comes from when it is missing", async () =
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
   const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
   let key = "helper_missing";
-  const browser = { i18n: { getMessage: name => name }, runtime: { sendMessage: async () => ({ key, candidates: [] }) } };
+  const browser = { i18n: { getMessage: name => name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => ({ key, candidates: [] }) } };
   const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
   const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
   for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
@@ -449,7 +449,7 @@ test("the popup names the \"No proxy for\" entry and keeps the tunnel's own acti
   const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
   let view = { key: "connected", bypass: ".uni-graz.at", candidates: [] };
   const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name },
-    runtime: { sendMessage: async () => view } };
+    runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
   const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
   const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
   for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });

@@ -169,6 +169,7 @@ async function refreshOnce() {
   state.checked = Date.now();
   const candidate = await account();
   const inspected = await browser.unibird.inspect();
+  applyBypass(inspected.bypass);
   if (!candidate || !inspected.valid) {
     await browser.unibird.setPort(0);
     // An account that gained a mail server is there, but blocked until it is confirmed again.
@@ -244,8 +245,16 @@ async function refreshOnce() {
 // entry is gone. Mail is never shown connected meanwhile. Kept apart from the state, which a
 // check replaces; read again at once when the list changes.
 let bypass = null;
+// Taken over from every inspection, before a state is published: the toolbar follows at once,
+// and an open window is asked to draw again.
+function applyBypass(value) {
+  const changed = value !== bypass;
+  bypass = value;
+  showState();
+  if (changed) browser.runtime.sendMessage({ action: "render" }).catch(() => {});
+}
 async function bypassed() {
-  ({ bypass } = await browser.unibird.inspect());
+  applyBypass((await browser.unibird.inspect()).bypass);
   return { ...state, bypass };
 }
 browser.unibird.onBypassChanged.addListener(() => { bypassed().catch(() => {}); });
@@ -272,7 +281,10 @@ async function connectOnce(version) {
   try {
     // Let an older status probe finish before starting a fresh explicit attempt.
     if (refreshTask) await refreshTask;
-    if (version !== generation || !enabled || !await account() || !(await browser.unibird.inspect()).valid) return;
+    if (version !== generation || !enabled || !await account()) return;
+    const inspected = await browser.unibird.inspect();
+    applyBypass(inspected.bypass);
+    if (!inspected.valid) return;
     const existing = await helperStatus();
     if (version !== generation) return;
     if (existing.foreign) {
