@@ -327,6 +327,8 @@ async function connectOnce(version) {
     await intent(true);
     stopPending = false;
     expiredNotified = false;
+    // A session started or adopted now that ends later is an ended session.
+    firstCheck = false;
     if (existing.running && !existing.starting && (!existing.expires || existing.expires > Date.now()) && await probeRoute(existing.port)) {
       if (version !== generation) return;
       markConnected();

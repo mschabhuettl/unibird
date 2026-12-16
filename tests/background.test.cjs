@@ -977,3 +977,17 @@ test("with an account to confirm again, a stop still owed is tried again and a t
     assert.deepEqual([view.key, view.stopPending, view.running], ["reconfirm", false, false]);
   }
 });
+test("a session that ends after connecting is an ended session, also when no check reached the helper before", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true } });
+  const inspect = f.browser.unibird.inspect;
+  // The check at start finds no usable account.
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  await settle();
+  f.browser.unibird.inspect = inspect;
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && (await f.listeners.message({ action: "view" })).key !== "connected"; i++) await tick();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+  f.setStatus({ running: false, port: null, expires: null, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "expired", "the ended session was taken for one that ended before the start");
+});
