@@ -1,31 +1,33 @@
-# Berechtigungen
+# Permissions
 
-Jede Berechtigung wird verwendet; keine ist vorsorglich angefordert.
+Deutsch: [permissions.de.md](permissions.de.md)
 
-| Berechtigung | Wofür |
+Every permission is used; none is requested in advance.
+
+| Permission | Purpose |
 |---|---|
-| `accountsRead` | IMAP-Konten und Identitäten lesen, Uni-Adressen erkennen, die bestätigte Konto-ID vor jeder Verwendung prüfen. |
-| `compose` | `compose.onBeforeSend`: einen Sendeversuch des Uni-Absenders anhalten, solange der Tunnel fehlt. Kein Lesen von Nachrichteninhalten, kein Senden durch UniBird. |
-| `storage` | Konto-ID, Ein/Aus, Verbindungswunsch und die Einstellungen der automatischen Anmeldung lokal speichern. |
-| `nativeMessaging` | Den eigenen Linux-Helfer `at.unibird.vpn` mit `status`, `start` und `stop` ansprechen. |
-| `cookies` | Das Token-Cookie `acSamlv2Token` am Gateway nach der Anmeldung lesen und danach entfernen. |
-| `notifications` | Einmal melden, dass die Sitzung beendet ist. |
-| `alarms` | Alle 10 Sekunden den Helfer nach dem Tunnel fragen, solange eine Verbindung gewünscht ist, sonst einmal pro Minute (das hält ihn zugleich am Leben; ohne Nachfrage endet er nach 90 Sekunden), den Mailserver alle zehn Minuten durch den Tunnel prüfen und das Uni-Konto alle fünf Minuten abrufen (Startsicherung, siehe README). |
-| `https://univpn.uni-graz.at/*` | Anmeldeaustausch mit dem Gateway (init, Gruppe, auth-reply) und Anmeldefenster. |
-| `https://login.uni-graz.at/*` | Anmeldefenster beobachten; bei eingeschalteter automatischer Anmeldung die drei bekannten Seiten ausfüllen. |
-| optional `https://*/*` | Wird nur beim Einschalten der automatischen Anmeldung angefragt, und nur für den Rechnernamen des eigenen 2FAuth-Servers (Muster ohne Port). Beim Ausschalten oder beim Wechsel auf einen anderen Server gibt UniBird den alten Zugriff zurück. |
+| `accountsRead` | Read IMAP accounts and identities, recognize university addresses, check the confirmed account ID before every use. |
+| `compose` | `compose.onBeforeSend`: hold back an attempt to send from the university sender while the tunnel is missing. No reading of message contents, no sending by UniBird. |
+| `storage` | Store account ID, on/off, connection wish and the settings of automatic sign-in locally. |
+| `nativeMessaging` | Talk to the own Linux helper `at.unibird.vpn` with `status`, `start` and `stop`. |
+| `cookies` | Read the token cookie `acSamlv2Token` at the gateway after sign-in and remove it afterwards. |
+| `notifications` | Report once that the session has ended. |
+| `alarms` | Ask the helper about the tunnel every 10 seconds while a connection is wanted, otherwise once a minute (this also keeps it alive; without a query it ends after 90 seconds), check the mail server through the tunnel every ten minutes and fetch the university account every five minutes (startup safeguard, see README). |
+| `https://univpn.uni-graz.at/*` | Sign-in exchange with the gateway (init, group, auth-reply) and sign-in window. |
+| `https://login.uni-graz.at/*` | Observe the sign-in window; with automatic sign-in turned on, fill in the three known pages. |
+| optional `https://*/*` | Requested only when turning on automatic sign-in, and only for the host name of your own 2FAuth server (pattern without port). When turning it off or switching to another server, UniBird gives back the old access. |
 
-## Das Experiment
+## The Experiment
 
-Das Experiment `unibird` (`experiment/api.js`) enthält nur, was keine eingebaute Schnittstelle leistet:
+The Experiment `unibird` (`experiment/api.js`) contains only what no built-in interface provides:
 
-- **Proxy-Kanalfilter** (`nsIProtocolProxyService.registerChannelFilter`): Die eingebaute `proxy.onRequest` sieht IMAP nicht, nur SMTP. Der Filter muss außerdem vor der ersten Mailverbindung stehen; er wird im `onStartup` des Experiments registriert und im `onShutdown` entfernt. Er gibt nur für Host und Mailports des gewählten Kontos einen SOCKS5-Proxy auf `127.0.0.1` zurück, mit Namensauflösung durch den Proxy und ohne Ausweichweg. Fehlt der Tunnel, zeigt er auf einen toten Port. Tritt im Filter ein Fehler auf, gilt das für den Host des gewählten Kontos und für jeden Kanal, dessen Host sich nicht lesen lässt; andere Hosts bleiben unverändert. Der tote Port ist ein Port, den das Add-on selbst belegt hält und der jede Verbindung sofort schließt, damit sich kein anderes Programm dort einnisten kann.
-- **Endpunkte lesen**: Servername und Port für IMAP und SMTP; die MailExtension-APIs liefern den SMTP-Server einer Identität nicht.
-- **Startsicherung**: die Abrufeinstellungen des Uni-Servers sichern, ausschalten und beim Deaktivieren zurücksetzen; nach dem Verbinden einmal abrufen; offene IMAP-Verbindungen beim Wechsel schließen.
-- **Probe**: eine Verbindung durch den Tunnel zum IMAP-Port mit TLS-Handschlag (bei SSL/TLS) und dem IMAP-Gruß des Servers, Voraussetzung für „Verbunden“.
-- **Passwort** (`password()`): nur für die automatische Anmeldung und nur für das bestätigte Konto liest es das gespeicherte Kennwort aus Thunderbirds Passwortspeicher. Eine MailExtension-API dafür gibt es nicht.
-- **Geheimnisse der automatischen Anmeldung** (`setSecret`, `secret`, `hasSecret`, `removeSecret`): legt das Geheimnis für berechnete Codes und das 2FAuth-Zugriffstoken unter je einem eigenen Eintrag im Passwortspeicher ab (`chrome://unibird`), liest, prüft und löscht sie. Beim Entfernen des aktivierten Add-ons werden beide gelöscht; ein deaktiviertes Add-on kann beim Entfernen nichts mehr löschen. Die Berechnung der Codes läuft mit WebCrypto im Add-on.
+- **Proxy channel filter** (`nsIProtocolProxyService.registerChannelFilter`): The built-in `proxy.onRequest` does not see IMAP, only SMTP. The filter must also be in place before the first mail connection; it is registered in the Experiment's `onStartup` and removed in `onShutdown`. It returns a SOCKS5 proxy on `127.0.0.1` only for host and mail ports of the chosen account, with name resolution by the proxy and without a fallback path. If the tunnel is missing, it points to a dead port. If an error occurs in the filter, this applies to the host of the chosen account and to every channel whose host cannot be read; other hosts remain unchanged. The dead port is a port that the add-on itself keeps occupied and that closes every connection immediately, so that no other program can settle there.
+- **Reading endpoints**: server name and port for IMAP and SMTP; the MailExtension APIs do not provide the SMTP server of an identity.
+- **Startup safeguard**: back up the fetch settings of the university server, turn them off and reset them on disabling; fetch once after connecting; close open IMAP connections on switching.
+- **Probe**: a connection through the tunnel to the IMAP port with TLS handshake (for SSL/TLS) and the server's IMAP greeting, a precondition for "Connected".
+- **Password** (`password()`): only for automatic sign-in and only for the confirmed account, it reads the stored password from Thunderbird's password store. There is no MailExtension API for this.
+- **Secrets of automatic sign-in** (`setSecret`, `secret`, `hasSecret`, `removeSecret`): stores the secret for computed codes and the 2FAuth access token, each under its own entry in the password store (`chrome://unibird`), reads, checks and deletes them. When the enabled add-on is removed, both are deleted; a disabled add-on can no longer delete anything on removal. The computation of the codes runs with WebCrypto in the add-on.
 
-Die im Add-on berechneten Einmalcodes brauchen keine zusätzliche Berechtigung.
+The one-time codes computed in the add-on need no additional permission.
 
-Kontoauswahl, Gateway-Anfragen, Cookies, Oberfläche, Versandprüfung, Benachrichtigungen, 2FAuth und Native Messaging laufen über eingebaute APIs außerhalb des Experiments. Der Quelltext wird unverändert und unminifiziert ausgeliefert; das Build-Skript stellt nur `university.js` und `policy.js` vor das Experiment, weil Thunderbird 162 privilegiertes Nachladen aus Erweiterungen ablehnt.
+Account selection, gateway requests, cookies, interface, send check, notifications, 2FAuth and native messaging run through built-in APIs outside the Experiment. The source code is shipped unchanged and unminified; the build script only places `university.js` and `policy.js` before the Experiment, because Thunderbird 162 rejects privileged loading from extensions.

@@ -1,25 +1,27 @@
-# Datenschutz
+# Privacy
 
-UniBird hat keine Telemetrie, keine Analysedienste und lädt keine Skripte nach. Es schreibt keine Protokolle mit Adressen, Nachrichten oder Anmeldedaten.
+Deutsch: [privacy.de.md](privacy.de.md)
 
-## Was lokal gespeichert wird
+UniBird has no telemetry, no analytics services and loads no scripts at runtime. It writes no logs with addresses, messages or credentials.
 
-- Im Speicher des Add-ons: die bestätigte Konto-ID, Ein/Aus, ob du verbunden sein willst, ein zufälliger Schlüssel dieses Profils, mit dem der Helfer den eigenen Tunnel von dem eines anderen Profils unterscheidet, und bei automatischer Anmeldung Adresse und Eintragsnummer deines 2FAuth-Servers sowie deine Antwort auf die Vertrauensfrage und die gewählte Quelle des Einmalcodes. Außerdem einen Zeitpunkt eine volle Code-Periode nach dem zuletzt verwendeten Einmalcode und Prüfsummen der letzten 32 verwendeten Codes mit einem Zufallswert dieser Installation, nie die Codes selbst. So geht keiner dieser Codes auch nach einem Neustart, bei abweichender Serveruhr oder nach verstellter Uhr ein zweites Mal hinaus; ältere erkennt UniBird nicht mehr. Ein abgelaufener Code nützt niemandem; die Prüfsummen dienen nur dem Wiedererkennen.
-- Im Passwortspeicher von Thunderbird, unter eigenen Einträgen (`chrome://unibird`): das Geheimnis für im Add-on berechnete Einmalcodes oder das Zugriffstoken deines 2FAuth-Servers zusammen mit dessen Adresse, je nach gewählter Quelle; das Token geht nur an diese Adresse. Ein 2FAuth-Token reicht meist an alle Einträge des Servers. Beides steht nicht im Speicher des Add-ons und nicht in den Einstellungen. UniBird zeigt es nach dem Speichern nicht mehr an, schreibt es in keine Meldung und kein Protokoll und gibt es nicht an den Helfer. Ausschalten der automatischen Anmeldung entfernt beides, der Wechsel der Quelle den Eintrag der alten Quelle, Löschen das Geheimnis. Das Entfernen des aktivierten Add-ons löscht beide Einträge, das Deaktivieren nicht. Wird ein deaktiviertes Add-on entfernt, bleiben sie stehen, weil sein Code dann nicht mehr läuft; deshalb vor dem Entfernen die automatische Anmeldung ausschalten. Ohne Hauptpasswort in Thunderbird schützt nur das Benutzerkonto des Rechners den Passwortspeicher.
-- In den Thunderbird-Einstellungen: Servernamen, Mailports und die ursprünglichen Abrufeinstellungen des Uni-Kontos.
+## What is stored locally
 
-Nichts davon verlässt das Profil.
+- In the add-on's storage: the confirmed account ID, on/off, whether you want to be connected, a random key of this profile with which the helper tells its own tunnel apart from that of another profile, and, with automatic sign-in, the address and entry number of your 2FAuth server as well as your answer to the trust question and the chosen source of the one-time code. Also a point in time one full code period after the one-time code used last, and checksums of the last 32 used codes with a random value of this installation, never the codes themselves. This way none of these codes goes out a second time, even after a restart, with a deviating server clock or after the clock was changed; UniBird no longer recognizes older ones. An expired code is of no use to anyone; the checksums serve only for recognition.
+- In Thunderbird's password store, under its own entries (`chrome://unibird`): the secret for one-time codes computed in the add-on, or the access token of your 2FAuth server together with its address, depending on the chosen source; the token goes only to this address. A 2FAuth token usually reaches all entries of the server. Neither is in the add-on's storage or in the settings. UniBird does not show it again after saving, writes it into no message and no log, and does not pass it to the helper. Turning off automatic sign-in removes both, changing the source removes the entry of the old source, deleting removes the secret. Removing the enabled add-on deletes both entries, disabling does not. If a disabled add-on is removed, they remain, because its code no longer runs; therefore turn off automatic sign-in before removing. Without a primary password in Thunderbird, only the computer's user account protects the password store.
+- In the Thunderbird settings: server names, mail ports and the original fetch settings of the university account.
 
-## Anmeldung
+None of this leaves the profile.
 
-Standardmäßig meldest du dich auf den Seiten der Universität selbst an. UniBird liest dabei weder Kennwort noch Einmalcode. Nach der Anmeldung liest es das Token-Cookie des Gateways, tauscht es gegen ein Sitzungstoken und löscht das Cookie wieder. Die Seiten der Universität können eigene Cookies setzen; darüber entscheidet die Universität.
+## Sign-in
 
-Mit automatischer Anmeldung liest UniBird das Kennwort des Uni-Kontos aus Thunderbirds Passwortspeicher und holt den Einmalcode von deinem 2FAuth-Server oder berechnet ihn selbst (RFC 6238, WebCrypto, ohne Netzwerkzugriff). Kennwort und Code werden nur in das Anmeldefenster eingetragen und nirgends gespeichert oder protokolliert.
+By default you sign in yourself on the university's pages. UniBird reads neither password nor one-time code in doing so. After sign-in it reads the gateway's token cookie, exchanges it for a session token and deletes the cookie again. The university's pages can set their own cookies; the university decides about that.
 
-## Sitzungstoken und Helfer
+With automatic sign-in, UniBird reads the password of the university account from Thunderbird's password store and fetches the one-time code from your 2FAuth server or computes it itself (RFC 6238, WebCrypto, without network access). Password and code are only entered into the sign-in window and are stored or logged nowhere.
 
-Das Sitzungstoken geht im Speicher über Native Messaging und einen privaten Unix-Socket an den Helfer und von dort auf die Standardeingabe von `openconnect`. Es steht in keinem Prozessargument, keiner Datei und keinem Protokoll. Die Ausgaben von `openconnect` werden verworfen; nur die gemeldete Ablaufzeit bleibt im Speicher. Ein Speicherauszug laufender Prozesse könnte Sitzungsdaten enthalten.
+## Session token and helper
 
-Thunderbird startet den Helfer nur für `unibird@mschabhuettl.github.io` (Feld `allowed_extensions` seines Manifests); der Helfer selbst prüft das nicht. Sein Verzeichnis ist nur für dich lesbar; gegen andere Programme unter demselben Benutzer ist es keine Grenze.
+The session token goes in memory via native messaging and a private Unix socket to the helper and from there to the standard input of `openconnect`. It appears in no process argument, no file and no log. The output of `openconnect` is discarded; only the reported expiry time stays in memory. A memory dump of running processes could contain session data.
 
-Der Weg zum Mailserver bleibt verschlüsselt: TLS und STARTTLS laufen von Thunderbird bis zum Mailserver, der Tunnel sieht nur verschlüsselte Daten.
+Thunderbird starts the helper only for `unibird@mschabhuettl.github.io` (field `allowed_extensions` of its manifest); the helper itself does not check this. Its directory is readable only by you; against other programs under the same user it is not a boundary.
+
+The path to the mail server stays encrypted: TLS and STARTTLS run from Thunderbird to the mail server, and the tunnel sees only encrypted data.

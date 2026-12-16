@@ -1,71 +1,73 @@
-# Abnahme am echten Gateway
+# Acceptance at the real gateway
 
-Diese Abnahme macht eine Person mit eigenem, berechtigtem Uni-Konto. Die automatischen Tests laufen nur gegen lokale Fälschungen und ersetzen sie nicht. Jeden Punkt mit Ergebnis notieren; was nicht geprüft wurde, ausdrücklich als offen markieren. Keine Kennwörter, Codes, Tokens oder Profile in den Bericht.
+Deutsch: [acceptance.de.md](acceptance.de.md)
 
-## Umgebung notieren
+This acceptance is done by a person with their own authorized university account. The automatic tests run only against local fakes and do not replace it. Note every item with its result; mark what was not checked explicitly as open. No passwords, codes, tokens or profiles in the report.
 
-- [ ] Distribution (Arch Linux und Fedora getrennt), Thunderbird-Version (140 ESR und aktuelle Version), `openconnect --version`, ocproxy-Version, SHA-256 der XPI.
+## Note the environment
 
-## Helfer
+- [ ] Distribution (Arch Linux and Fedora separately), Thunderbird version (140 ESR and current version), `openconnect --version`, ocproxy version, SHA-256 of the XPI.
 
-- [ ] `python3 install.py` ohne `sudo`; ohne `openconnect` bzw. ohne `ocproxy` nennt es die fehlenden Pakete. In UniBird steht dann „Helfer fehlt“.
-- [ ] `python3 uninstall.py` entfernt `~/.local/lib/unibird`, `~/.local/state/unibird` und das Manifest `~/.mozilla/native-messaging-hosts/at.unibird.vpn.json` und beendet einen laufenden eigenen Tunnel. Ein anderes VPN läuft weiter.
+## Helper
 
-## Konto
+- [ ] `python3 install.py` without `sudo`; without `openconnect` or without `ocproxy` it names the missing packages. UniBird then shows "Helper missing".
+- [ ] `python3 uninstall.py` removes `~/.local/lib/unibird`, `~/.local/state/unibird` and the manifest `~/.mozilla/native-messaging-hosts/at.unibird.vpn.json` and ends a running tunnel of its own. Another VPN keeps running.
 
-- [ ] Kein Uni-Konto: „Uni-Konto einrichten“ öffnet die Anleitung der Universität.
-- [ ] Ein Uni-Konto: Adresse wird angezeigt, Zuordnung erst nach „Dieses Konto verwenden“.
-- [ ] Zwei Uni-Konten: keine Vorauswahl. Ein Konto mit ähnlicher Domain (z. B. `student.tugraz.at`) wird nicht angeboten.
-- [ ] Gewähltes Konto entfernen: „Konto fehlt“, Uni-Mail bleibt gesperrt.
+## Account
 
-## Anmeldung
+- [ ] No university account: "Set up university account" opens the university's instructions.
+- [ ] One university account: the address is shown, the assignment is made only after "Use this account".
+- [ ] Two university accounts: no preselection. An account with a similar domain (e.g. `student.tugraz.at`) is not offered.
+- [ ] Remove the chosen account: "Account missing", university mail stays blocked.
 
-- [ ] „Verbinden“: Das Fenster zeigt die echte Anmeldeseite (`login.uni-graz.at`); Gruppe Studierende; Kennwort, Einmalcode, Frage „Diesem Gerät vertrauen?“.
-- [ ] Das Anmeldefenster schließt sich auf keiner Seite der Anmeldung von selbst (es bricht bei einer geladenen Seite ohne lesbare Adresse ab).
-- [ ] Die Adressen der Anmeldeseiten beginnen mit `https://login.uni-graz.at/auth/realms/UniGraz/`; sonst füllt die automatische Anmeldung nichts aus.
-- [ ] Nach der Anmeldung schließt sich das Fenster, „Verbunden“ mit plausiblem Sitzungsende (etwa 12 Stunden).
-- [ ] Fenster während der Anmeldung schließen: „Die Anmeldung wurde abgebrochen.“, Uni-Mail gesperrt.
-- [ ] `ps -eo args` während der Sitzung: kein Token in den Argumenten.
+## Sign-in
 
-## Netzweg
+- [ ] "Connect": the window shows the real sign-in page (`login.uni-graz.at`); group Studierende; password, one-time code, question "Trust this device?".
+- [ ] The sign-in window does not close by itself on any page of the sign-in (it aborts on a loaded page without a readable address).
+- [ ] The addresses of the sign-in pages begin with `https://login.uni-graz.at/auth/realms/UniGraz/`; otherwise automatic sign-in fills in nothing.
+- [ ] After sign-in the window closes, "Connected" with a plausible session end (about 12 hours).
+- [ ] Close the window during sign-in: "Sign-in was cancelled.", university mail blocked.
+- [ ] `ps -eo args` during the session: no token in the arguments.
 
-- [ ] IMAP 993 (TLS) und SMTP 587 (STARTTLS) des Uni-Kontos funktionieren. Senden mit „Passwort, normal“ geht.
-- [ ] Private Konten und der Browser behalten ihren Weg: keine neue Route (`ip route`), kein geändertes DNS (`resolvectl status`), kein tun-Gerät.
-- [ ] Ein Aufruf von `https://email.uni-graz.at/` aus Thunderbird geht nicht durch den Tunnel.
-- [ ] Tunnel beenden (ocproxy-Prozess beenden): mindestens 120 Sekunden lang einschließlich Thunderbirds eigener Wiederverbindungen keine direkte Verbindung zum Uni-Mailserver (z. B. `ss -tnp` oder Paketmitschnitt auf Port 993/587). Andere Konten arbeiten weiter.
-- [ ] Standby und Netzwechsel während einer Sitzung: kein direkter Weg.
+## Network path
 
-## Start
+- [ ] IMAP 993 (TLS) and SMTP 587 (STARTTLS) of the university account work. Sending with "Normal password" works.
+- [ ] Private accounts and the browser keep their path: no new route (`ip route`), no changed DNS (`resolvectl status`), no tun device.
+- [ ] A request to `https://email.uni-graz.at/` from Thunderbird does not go through the tunnel.
+- [ ] End the tunnel (kill the ocproxy process): for at least 120 seconds, including Thunderbird's own reconnections, no direct connection to the university mail server (e.g. `ss -tnp` or a packet capture on port 993/587). Other accounts keep working.
+- [ ] Standby and network change during a session: no direct path.
 
-- [ ] Je Thunderbird-Version mindestens zehn Kaltstarts mit verbundenem und mit getrenntem Tunnel: kein direkter Verbindungsversuch zum Uni-Mailserver beim Start.
-- [ ] Start mit wiederhergestelltem Uni-Ordner und offenem Verfassenfenster beobachten und das Ergebnis notieren (in den automatischen Tests nicht abgedeckt).
+## Startup
 
-## Versand und Sitzungsende
+- [ ] At least ten cold starts per Thunderbird version with the tunnel connected and with it disconnected: no direct connection attempt to the university mail server at startup.
+- [ ] Observe a start with a restored university folder and an open compose window and note the result (not covered in the automatic tests).
 
-- [ ] Getrennt eine Nachricht mit Text und Anhang vom Uni-Konto senden: ein Hinweis, Fenster und Inhalt bleiben. Nach dem Verbinden erneut senden: genau eine Zustellung.
-- [ ] Senden von einem privaten Konto: kein Hinweis, keine Verzögerung.
-- [ ] Sitzung ablaufen lassen (oder Tunnel beenden): Zustand „Sitzung abgelaufen“, genau eine Benachrichtigung, keine automatische Neuverbindung.
-- [ ] „Webmail öffnen“ öffnet `https://univpn.uni-graz.at/` im Standardbrowser, in jedem Zustand.
+## Sending and session end
 
-## Add-on-Lebenszyklus
+- [ ] While disconnected, send a message with text and attachment from the university account: one notice, window and content stay. Send again after connecting: exactly one delivery.
+- [ ] Sending from a private account: no notice, no delay.
+- [ ] Let the session expire (or end the tunnel): state "Session expired", exactly one notification, no automatic reconnection.
+- [ ] "Open webmail" opens `https://univpn.uni-graz.at/` in the default browser, in every state.
 
-- [ ] Deaktivieren, Aktivieren, Aktualisieren und Entfernen während einer Sitzung: offene und neue Verbindungen beobachten. Erwartet: deaktiviert oder entfernt heißt direkt (dokumentierte Grenze), aktiviert oder aktualisiert wieder durch den Tunnel.
+## Add-on lifecycle
 
-## Automatische Anmeldung (nur wenn eingeschaltet geprüft)
+- [ ] Disable, enable, update and remove during a session: observe open and new connections. Expected: disabled or removed means direct (documented limit), enabled or updated means through the tunnel again.
 
-- [ ] Einschalten fragt nach dem Zugriff auf den eigenen 2FAuth-Server; die Warnung ist sichtbar.
-- [ ] Das IMAP-Kennwort von Thunderbird selbst speichern lassen (nicht von Hand anlegen). Danach muss die automatische Anmeldung es finden. In den Tests wird der Eintrag vom Test angelegt.
-- [ ] Die Seite akzeptiert die Uni-Adresse als Benutzername zusammen mit dem Kennwort des IMAP-Kontos.
-- [ ] Anmeldung läuft sichtbar durch; Vertrauensfrage wird wie eingestellt beantwortet.
-- [ ] Einen bereits benutzten Code provozieren (zweimal kurz hintereinander verbinden): ein weiterer Versuch mit neuem Code, dann Halt.
-- [ ] Ausschalten löscht das Zugriffstoken und gibt den Serverzugriff zurück. Auch ein Wechsel der 2FAuth-Adresse gibt den Zugriff auf die alte zurück (Add-on-Verwaltung, Berechtigungen).
-- [ ] 2FAuth-Server mit eigenem Port (etwa `:8443`) lässt sich einschalten.
-- [ ] Quelle „Im Add-on berechnen“: Geheimnis aus dem Einrichtungs-QR-Code als `otpauth://`-Adresse einfügen. Danach steht nur noch „hinterlegt“ da; der Code wird an der echten Seite angenommen und stimmt mit der Authenticator-App überein.
-- [ ] Das Geheimnis steht nicht im Klartext im Profil (`grep` über das Profilverzeichnis nach dem Base32-Text, ohne Treffer) und ist in der Passwortverwaltung von Thunderbird als eigener Eintrag sichtbar.
-- [ ] Ersetzen und Löschen funktionieren; Ausschalten der automatischen Anmeldung entfernt das Geheimnis.
-- [ ] Beim Einschalten ist die Zustimmung nötig; ohne Häkchen wird nichts gespeichert.
-- [ ] Systemuhr absichtlich um zwei Minuten verstellen: zwei Codes abgelehnt, dann Halt mit dem Hinweis auf die Uhr.
+## Automatic sign-in (only if checked with it turned on)
 
-## Oberfläche
+- [ ] Turning it on asks for access to your own 2FAuth server; the warning is visible.
+- [ ] Let Thunderbird itself save the IMAP password (do not create it by hand). Automatic sign-in must then find it. In the tests the entry is created by the test.
+- [ ] The page accepts the university address as user name together with the password of the IMAP account.
+- [ ] Sign-in runs through visibly; the trust question is answered as set.
+- [ ] Provoke an already used code (connect twice in quick succession): one further attempt with a new code, then stop.
+- [ ] Turning it off deletes the access token and gives back the server access. Changing the 2FAuth address also gives back the access to the old one (add-on manager, permissions).
+- [ ] A 2FAuth server with its own port (such as `:8443`) can be turned on.
+- [ ] Source "Compute in the add-on": paste the secret from the setup QR code as an `otpauth://` address. Afterwards only "stored" is shown; the code is accepted at the real page and matches the authenticator app.
+- [ ] The secret is not in plain text in the profile (`grep` over the profile directory for the Base32 text, no hits) and is visible as its own entry in Thunderbird's password manager.
+- [ ] Replacing and deleting work; turning off automatic sign-in removes the secret.
+- [ ] When turning it on, the consent is required; without the checkmark nothing is saved.
+- [ ] Deliberately set the system clock off by two minutes: two codes rejected, then stop with the hint about the clock.
 
-- [ ] Helles und dunkles Thema lesbar; alles mit der Tastatur erreichbar; der Zustand ist auch ohne Farbe erkennbar.
+## Interface
+
+- [ ] Light and dark theme legible; everything reachable by keyboard; the state is recognizable even without color.

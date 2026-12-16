@@ -1,9 +1,11 @@
-# Sicherheitskontakt
+# Security contact
 
-Sicherheitsprobleme bitte vertraulich über die private Meldung im vorgesehenen Repository übermitteln:
+Deutsch: [security.de.md](security.de.md)
+
+Please report security problems confidentially through the private report in the designated repository:
 
 https://github.com/mschabhuettl/unibird/security/advisories/new
 
-Falls das Repository oder die private Meldung noch nicht verfügbar ist, den Projektverantwortlichen Matthias Schabhüttl direkt kontaktieren. Keine Zugangsdaten, Sitzungstoken oder Thunderbird-Profile in öffentliche Issues stellen.
+If the repository or the private report is not yet available, contact the project maintainer Matthias Schabhüttl directly. Do not post credentials, session tokens or Thunderbird profiles in public issues.
 
-Bei einem Fehler im Schutz zuerst in Thunderbird UniBird für das Konto aktiviert lassen und den Versand einstellen. „Trennen“ beendet den Tunnel. Das Deaktivieren der Erweiterung erlaubt direkte Verbindungen.
+In case of a flaw in the protection, first keep UniBird enabled for the account in Thunderbird and stop sending. "Disconnect" ends the tunnel. Disabling the extension allows direct connections.

@@ -1,19 +1,19 @@
-# Änderungen
+# Changelog
 
 ## 0.1.1
 
-- Die Schaltfläche in der Symbolleiste zeigt den Zustand als Zeichen und Tooltip.
-- Die Einstellungsseite bestätigt die Kontowahl direkt neben der Auswahl und zeigt bei der automatischen Anmeldung nur die Felder der gewählten Code-Quelle.
-- Fehlt der Helfer, nennt das Fenster der Schaltfläche die Release-Seite; der Hilfetext zum Helfer ist verständlicher.
-- Eine Identität ohne Adresse oder ein Postausgangsserver ohne Namen sperrt keine Uni-Verbindungen mehr; die Zuordnung wird nur noch gespeichert, wenn sie sich ändert.
-- Schlägt eine Prüfung fehl, bleiben nur Uni-Hosts gesperrt, bis eine Prüfung gelingt; eine Benachrichtigung während einer gelingenden Prüfung sperrt nichts mehr.
-- README: Installationsabschnitt mit Verweis auf die Release-Seite.
+- The toolbar button shows the state as a character and tooltip.
+- The settings page confirms the account choice right next to the selection and, for automatic sign-in, shows only the fields of the chosen code source.
+- If the helper is missing, the button's window names the release page; the help text about the helper is easier to understand.
+- An identity without an address or an outgoing server without a name no longer blocks university connections; the assignment is now saved only when it changes.
+- If a check fails, only university hosts stay blocked until a check succeeds; a notification during a successful check no longer blocks anything.
+- README: installation section with a pointer to the release page.
 
 ## 0.1.0
 
-- Anmeldung am uniVPN im Thunderbird-Fenster; Sitzung über einen eigenen Linux-Helfer mit `openconnect` und `ocproxy`.
-- Nur IMAP und SMTP des gewählten Uni-Kontos laufen durch den Tunnel, ohne direkten Ausweichweg; andere Konten, Browser, Routen und DNS bleiben unverändert.
-- Startsicherung gegen verspätete Registrierung, Versandprüfung mit erhaltenem Entwurf, Benachrichtigung bei Sitzungsende.
-- Optionale automatische Anmeldung mit Thunderbirds Passwortspeicher, standardmäßig aus. Der Einmalcode kommt von einem eigenen 2FAuth-Server oder wird im Add-on berechnet (RFC 6238, Geheimnis nur im Passwortspeicher).
-- Oberfläche auf Englisch als Grundsprache und auf Deutsch, je nach Sprache von Thunderbird; helles und dunkles Thema.
-- Reproduzierbarer Build, Lint und Tests gegen lokale Fälschungen.
+- Sign-in to the uniVPN in the Thunderbird window; session through a dedicated Linux helper with `openconnect` and `ocproxy`.
+- Only IMAP and SMTP of the chosen university account go through the tunnel, without a direct fallback path; other accounts, browser, routes and DNS stay unchanged.
+- Startup safeguard against late registration, send check with the draft preserved, notification at session end.
+- Optional automatic sign-in with Thunderbird's password store, off by default. The one-time code comes from your own 2FAuth server or is computed in the add-on (RFC 6238, secret only in the password store).
+- Interface in English as the base language and in German, depending on the language of Thunderbird; light and dark theme.
+- Reproducible build, lint and tests against local fakes.
