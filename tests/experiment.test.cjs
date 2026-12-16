@@ -689,6 +689,17 @@ test("rules stored without the full connection security get it at the next check
   f.changed("mail.smtpserver.smtp1.try_ssl");
   assert.equal((await f.api.inspect()).valid, false, "STARTTLS to none passed for a rule stored without it");
 });
+test("a filled-in connection security whose pref file could not be written is saved again at the next check", async () => {
+  const rules = [{ host: "mail.test", port: 993, tls: true }, { host: "mail.test", port: 587, tls: false }];
+  let writes = 0, refuse = true;
+  const f = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, rules, guard: {}, reconfirm: false })]],
+    before: ({ services }) => { services.prefs.savePrefFile = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FILE_ACCESS_DENIED"); } writes++; }; } });
+  assert.equal(refuse, false, "the filled-in setting was not written at start");
+  assert.equal(writes, 0);
+  f.changed("mail.server.server1.port");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(writes > 0, "the pref file was never written after the refused write");
+});
 // The guard is written back only to the server it was taken from: same type, user and host.
 const owned = { "mail.server.server1.login_at_startup": true, "mail.server.server1.check_new_mail": null };
 test("a candidate that stopped being a university account while Thunderbird was closed gets its values back", async () => {
@@ -1506,8 +1517,10 @@ test("a \"No proxy for\" entry counts only for a mapping that is switched on, an
   assert.equal((await f.api.inspect()).bypass, "mail.test:587");
 });
 test("a close that failed when the \"No proxy for\" entry went is done at the next check before recovery counts", async () => {
+  for (const confirmed of [true, false]) {
   const f = fixture();
-  await f.api.choose("account1", true);
+  if (confirmed) await f.api.choose("account1", true);
+  else assert.equal(stored(f).accountId, null, "no candidates' mapping");
   f.prefs.set("network.proxy.no_proxies_on", "mail.test");
   f.proxyListChanged();
   let told = 0, closed = 0, refuse = true;
@@ -1521,6 +1534,7 @@ test("a close that failed when the \"No proxy for\" entry went is done at the ne
   assert.ok(closed > 0, "the close was never done again");
   assert.equal((await f.api.inspect()).bypass, null);
   assert.ok(told >= 2, "the recovery was not told");
+  }
 });
 test("a change of the \"No proxy for\" list closes nothing while the mapping is switched off", async () => {
   const f = fixture();
