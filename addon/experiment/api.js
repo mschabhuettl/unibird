@@ -17,6 +17,8 @@ let queued = false;
 let failed = false;
 // A check that could not be queued: the filter checks before every decision until one is.
 let undispatched = false;
+// A save that has not fully gone through: the next check stores the mapping again.
+let unsaved = false;
 let deadSocket = null;
 let deadPort = 9;
 let university;
@@ -49,8 +51,10 @@ function proxy(port) {
 }
 
 function save() {
+  unsaved = true;
   Services.prefs.setStringPref(PREF, JSON.stringify(mapping));
   Services.prefs.savePrefFile(null);
+  unsaved = false;
 }
 
 function closeIncoming() {
@@ -211,7 +215,7 @@ function validateMapping() {
   }
 }
 
-function protectCandidates() {
+function protectCandidates(starting = false) {
   // A confirmed account that no longer exists protects nothing, and its "off" counts no more:
   // the candidates are blocked again.
   if (mapping?.accountId && MailServices.accounts.getAccount(mapping.accountId)) return;
@@ -250,12 +254,14 @@ function protectCandidates() {
   }
   // A stored mapping is replaced even without rules, so its dropped guard entries are gone.
   const next = { accountId: null, enabled: true, guard, servers, reconfirm: false, rules: unique(rules) };
-  // Only a mapping that differs from the stored one is stored, and its connections closed first: a save
-  // that fails leaves none open, and the next check tries again.
-  if ((rules.length || mapping) && JSON.stringify(next) !== Services.prefs.getStringPref(PREF, "")) {
+  // Only a changed mapping, or one whose save did not go through, is stored, and its connections
+  // closed first: a save that fails leaves none open. At start they are closed in any case:
+  // Thunderbird may have opened one before the add-on started.
+  if (rules.length || mapping) {
+    const changed = unsaved || JSON.stringify(next) !== JSON.stringify(mapping);
     mapping = next;
-    closeIncoming();
-    save();
+    if (changed || starting) closeIncoming();
+    if (changed) save();
   }
 }
 
@@ -273,6 +279,25 @@ function check() {
     throw error;
   }
 }
+// A check that cannot be queued stays queued for the filter, which then checks before every
+// decision and tries to queue it again.
+function queueCheck() {
+  queued = true;
+  try {
+    Services.tm.dispatchToMainThread(() => {
+      queued = false;
+      // Not after shutdown: a removal has just cleared the mapping. Always otherwise: the filter
+      // may have checked before Thunderbird held the change.
+      try {
+        if (filter) check();
+      } catch (_) { /* The flag stands: the filter checks before its next decision. */ }
+    });
+    undispatched = false;
+  } catch (_) {
+    undispatched = true;
+  }
+}
+
 const preferenceObserver = {
   observe(_subject, _topic, name) {
     // mail.smtp.defaultserver: the outgoing server of an identity without its own;
@@ -282,24 +307,7 @@ const preferenceObserver = {
       // checked now, by the filter before its next decision, and right after. The flag stands
       // before anything can fail, and this check leaves it, as the change may not be held yet.
       pending = true;
-      if (!queued || undispatched) {
-        queued = true;
-        // A check that cannot be queued stays queued for the filter, which then checks before every
-        // decision; the next change tries again.
-        try {
-          Services.tm.dispatchToMainThread(() => {
-            queued = false;
-            // Not after shutdown: a removal has just cleared the mapping. Always otherwise: the filter
-            // may have checked before Thunderbird held the change.
-            try {
-              if (filter) check();
-            } catch (_) { /* The flag stands: the filter checks before its next decision. */ }
-          });
-          undispatched = false;
-        } catch (_) {
-          undispatched = true;
-        }
-      }
+      if (!queued || undispatched) queueCheck();
       protectCandidates();
       validateMapping();
     }
@@ -342,11 +350,18 @@ function register() {
         // state before it. If it fails, university hosts are blocked.
         // While a check is queued, before every decision: Thunderbird may hold the change only now.
         if (pending || queued) {
+          if (undispatched) queueCheck();
+          // A change told of during the check may not be in what it read: checked once more. Still
+          // unsettled after that, or failed, university hosts stay blocked.
+          let unsettled = false;
           try {
             check();
+            if (pending) {
+              check();
+              unsettled = pending;
+            }
           } catch (_) { /* Marked as failed. */ }
-          // While the check fails, university hosts stay blocked.
-          if (failed && university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
+          if ((failed || unsettled) && university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
         }
         if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {
           result = proxy(activePort);
@@ -429,7 +444,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       }
     }
     if (recorded) save();
-    protectCandidates();
+    protectCandidates(true);
     Services.prefs.addObserver("mail.", preferenceObserver);
     MailServices.accounts.addIncomingServerListener(serverListener);
     const id = this.extension.id;
@@ -456,6 +471,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     queued = false;
     failed = false;
     undispatched = false;
+    unsaved = false;
     deadSocket?.close();
     deadSocket = null;
     // On an update the guard stays on, so Thunderbird does not fetch mail directly in the

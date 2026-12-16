@@ -62,12 +62,12 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   const extension = new context.unibird();
   extension.extension = { id: "unibird@mschabhuettl.github.io", rootURI: { resolve: path => path } };
   // before: changes made while Thunderbird was closed.
-  before?.({ account, incoming, accounts });
+  before?.({ account, incoming, accounts, services });
   extension.onStartup();
   // A connection to the dead port: the listener must take it and close it at once.
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
-    watching: () => ({ observer: observer !== null, servers: serverListener !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts, windows, ci };
+    watching: () => ({ observer: observer !== null, servers: serverListener !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -881,8 +881,9 @@ test("the filter runs a pending check once per decision, also when the check its
     before = f.reads.count;
     inside = false;
     await direct(f, 993);
-    // The filter's own check, and the observer's for each change it reports.
-    assert.ok(f.reads.count - before <= check * (check + 1), `decision ${call} checked ${(f.reads.count - before) / check} times`);
+    // The filter's own check, checked once more as it reported changes, and the observer's for
+    // each change they report: bounded, however often changes are reported.
+    assert.ok(f.reads.count - before <= 2 * check * (check + 1), `decision ${call} checked ${(f.reads.count - before) / check} times`);
   }
   f.reads.hook = null;
   await new Promise(resolve => setImmediate(resolve));
@@ -1162,4 +1163,81 @@ test("a candidates' mapping whose save failed is stored at the next check", asyn
   try { f.changed("mail.identity.id1.useremail"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(JSON.parse(f.prefs.get("extensions.unibird.mapping") || "null")?.rules?.length, "the refused mapping was never stored");
+});
+// Thunderbird tells of an identity before the account shows it, while the filter's check runs.
+function lateIdentity(f) {
+  let current = [...f.account.identities];
+  let armed = false;
+  Object.defineProperty(f.account, "identities", { configurable: true, get() {
+    if (!armed) return current;
+    armed = false;
+    const snapshot = current;
+    // The observer sees the old state, then the identity is held.
+    f.changed("mail.account.account1.identities");
+    current = [...current, { key: "id3", email: "new@edu.uni-graz.at", smtp: { hostname: "mail.test", port: 587, socketType: 2 } }];
+    return snapshot;
+  } });
+  return () => { armed = true; };
+}
+test("an identity told of during the filter's check, before it is held, is checked again before the decision", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  const arm = lateIdentity(f);
+  f.changed("mail.server.server1.port");
+  arm();
+  assert.equal(await direct(f, 993), false, "the new university account's IMAP went direct on the old snapshot");
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("a check that stays unsettled after checking again blocks university hosts", async () => {
+  const f = fixture();
+  f.changed("mail.server.server1.port");
+  // Every check causes another notification: it never settles.
+  let rounds = 0;
+  const unsettle = () => { f.reads.hook = null; if (rounds++ < 6) { f.changed("mail.smtp.defaultserver"); f.reads.hook = unsettle; } };
+  f.reads.hook = unsettle;
+  assert.equal(await outsideRules(f), false, "a check that never settled let a university decision pass");
+  f.reads.hook = null;
+  await new Promise(resolve => setImmediate(resolve));
+});
+test("an unchanged stored mapping still closes the university connections at start", async () => {
+  const first = fixture();
+  const initial = [...first.prefs];
+  let closed = 0;
+  fixture({ initial, before: ({ incoming }) => { incoming.closeCachedConnections = () => { closed++; }; } });
+  assert.ok(closed > 0, "a connection Thunderbird opened before the start stayed open");
+});
+test("a mapping pref that fails after the start's first read leaves the filter blocking", async () => {
+  let f;
+  try {
+    f = fixture({ before: ({ services }) => {
+      const getting = services.prefs.getStringPref;
+      let reads = 0;
+      services.prefs.getStringPref = (key, fallback) => {
+        if (key === "extensions.unibird.mapping" && reads++ > 0) throw new Error("NS_ERROR_FAILURE");
+        return getting(key, fallback);
+      };
+    } });
+  } catch (_) { assert.fail("the start failed on a pref read"); }
+  assert.equal(await direct(f, 993), false, "the university account's IMAP went direct");
+});
+test("a mapping whose pref file could not be written is saved again at the next check", async () => {
+  const f = fixture({ before: ({ account }) => { account.identities[0].email = "test@private.test"; } });
+  let writes = 0, refuse = true;
+  f.services.prefs.savePrefFile = () => { if (refuse) { refuse = false; throw new Error("NS_ERROR_FILE_ACCESS_DENIED"); } writes++; };
+  f.account.identities[0].email = "test@edu.uni-graz.at";
+  try { f.changed("mail.identity.id1.useremail"); } catch (_) { /* Thunderbird logs a throwing observer. */ }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(writes > 0, "the pref file was never written after the refused write");
+});
+test("after a dispatch that failed the filter's next decision queues the check again", async () => {
+  const f = fixture();
+  f.reads.dispatchFails = true;
+  f.changed("mail.server.server1.port");
+  f.reads.dispatchFails = false;
+  const before = f.reads.dispatched;
+  await outsideRules(f);
+  assert.equal(f.reads.dispatched - before, 1, "the check was queued only at the next notification");
+  await new Promise(resolve => setImmediate(resolve));
+  const reads = f.reads.count;
+  await outsideRules(f);
+  assert.equal(f.reads.count, reads, "checks went on after the queued one ran");
 });
