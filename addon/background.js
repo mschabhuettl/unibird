@@ -119,6 +119,7 @@ async function stopTunnel() {
     stopPending = false;
     throw new Error("unsafe_directory");
   }
+  if (!stopPending) ownTunnel = false;
   return !stopPending;
 }
 
@@ -149,6 +150,8 @@ async function sessionEnded() {
   }
 }
 
+// The helper last reported a tunnel of this profile running: it can be ended, whatever the state.
+let ownTunnel = false;
 async function helperStatus() {
   if ((await browser.runtime.getPlatformInfo()).os !== "linux") throw new Error("helper_missing");
   const response = await native({ action: "status" }).catch(error => {
@@ -160,6 +163,7 @@ async function helperStatus() {
   if (!Array.isArray(response.missing) || response.missing.length || typeof response.running !== "boolean") throw new Error("helper_missing");
   // A starting tunnel runs but has no port yet: its proxy does not listen yet.
   if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
+  ownTunnel = response.running && !response.foreign;
   return response;
 }
 
@@ -416,7 +420,7 @@ async function handleMessage(message) {
   switch (message.action) {
     case "view": {
       const chosen = await account();
-      return { ...state, bypass, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
+      return { ...state, bypass, running: ownTunnel, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
         candidates: await browser.unibird.candidates() };
     }
     case "refresh": return refresh();

@@ -765,3 +765,14 @@ test("before an account is confirmed, a \"No proxy for\" entry holds the protect
   await off.listeners.message({ action: "refresh" });
   assert.equal((await off.listeners.send({}, { identityId: "uni" })).cancel, undefined, "an account switched off was held");
 });
+test("the view says the own tunnel runs also when its route check fails", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setReachable(false);
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.key, "error");
+  assert.equal(view.running, true);
+});

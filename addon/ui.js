@@ -28,9 +28,10 @@ async function render(rescan = false) {
     document.getElementById("error").textContent = view.bypass ? browser.i18n.getMessage("bypassed_help", [view.bypass]) :
       view.error ? t(view.error) : "";
     const action = document.getElementById("primary");
-    action.dataset.action = view.stopPending || ["connected", "signing_in"].includes(view.key) ? "disconnect" : "connect";
-    action.textContent = t(view.key === "expired" ? "sign_again" : action.dataset.action);
-    action.disabled = ["account_missing", "reconfirm", "helper_missing", "disabled"].includes(view.key);
+    // A running tunnel of this profile can always be ended.
+    action.dataset.action = view.stopPending || view.running || ["connected", "signing_in"].includes(view.key) ? "disconnect" : "connect";
+    action.textContent = t(view.key === "expired" && action.dataset.action === "connect" ? "sign_again" : action.dataset.action);
+    action.disabled = action.dataset.action === "connect" && ["account_missing", "reconfirm", "helper_missing", "disabled"].includes(view.key);
     document.getElementById("helperHint").hidden = view.key !== "helper_missing";
   }
   const select = document.getElementById("accounts");

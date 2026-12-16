@@ -476,3 +476,18 @@ test("the secret of the source not chosen is neither stored nor sent", async () 
   assert.equal(twofa.vault.totp, null, "the secret for computed codes was stored");
   assert.equal(JSON.parse(twofa.vault.twofa).base, "https://2fa.example");
 });
+test("the popup offers disconnecting whenever the own tunnel runs, whatever the state", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  let view = { key: "error", error: "tunnel_error", running: true, candidates: [] };
+  const browser = { i18n: { getMessage: name => name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  for (const [key, running, action, disabled] of [["error", true, "disconnect", false], ["reconfirm", true, "disconnect", false], ["reconfirm", false, "connect", true], ["error", false, "connect", false]]) {
+    view = { key, running, candidates: [] };
+    await vm.runInContext("render()", context);
+    assert.deepEqual([ids.primary.dataset.action, ids.primary.disabled], [action, disabled], `${key}, running ${running}`);
+  }
+});
