@@ -731,9 +731,13 @@ class Suite:
         for phase, end, peer in [("installed", "disabled", "127.0.0.9"), ("disabled", "reenabled", "127.0.0.1"),
                                  ("reenabled", "gap", "127.0.0.9"), ("updated", "removed", "127.0.0.9"),
                                  ("removed", "lifecycleComplete", "127.0.0.1")]:
-            new = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and phases[phase] <= e["time"] < phases[end]]
-            assert new and all(e["peer"] == peer for e in new), (phase, new)
-            summary.append(f"{phase}: new IMAP {'through the proxy' if peer == '127.0.0.9' else 'DIRECT'}")
+            # Every IMAP connection open in the phase, new or kept from before: Thunderbird reuses
+            # an open one, and one left from an earlier phase would go on its old way.
+            ends = {e["connection"]: e["time"] for e in events if e["kind"] == "imap_closed" and e["host"] == UNI}
+            alive = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases[end]
+                     and ends.get(e["connection"], float("inf")) > phases[phase] + 0.5]
+            assert alive and all(e["peer"] == peer for e in alive), (phase, alive)
+            summary.append(f"{phase}: IMAP {'through the proxy' if peer == '127.0.0.9' else 'DIRECT'}")
         opened = {e["connection"] for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases["disabled"]}
         closed = {e["connection"] for e in events if e["kind"] == "imap_closed" and e["time"] <= phases["disabled"] + 0.5}
         assert opened <= closed, "open IMAP connections were not closed on disable"
