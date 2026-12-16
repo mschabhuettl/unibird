@@ -18,8 +18,10 @@ if (build.status) {
   process.stderr.write(build.stderr);
   process.exit(build.status);
 }
+// The package just built, of the version in the manifest.
+const { version } = JSON.parse(readFileSync("addon/manifest.json", "utf8"));
 const lint = spawnSync(process.execPath, ["node_modules/@thunderbirdops/webext-linter/verify.js",
-  "dist/unibird-0.1.0.xpi", "--allow-experiments", "--eslint", "--cdn-lib-lookup", "false",
+  `dist/unibird-${version}.xpi`, "--allow-experiments", "--eslint", "--cdn-lib-lookup", "false",
   "--warnings-as-errors", "--report-format", "json"], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
 if (lint.stderr) process.stderr.write(lint.stderr);
 try {
