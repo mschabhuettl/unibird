@@ -442,16 +442,25 @@ class Suite:
         shown = next(r for r in records if "bypassed" in r)
         assert shown == {"bypassed": UNI, "key": "disconnected", "badge": "!", "title": "UniBird: Proxy exception: mail goes direct"}, shown
         first, second = [r["checkMail"] for r in records if "checkMail" in r]
+        direct = next(r["direct"] for r in records if "direct" in r)
         removed = next(r["removed"] for r in records if "removed" in r)
         uni = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI]
         # The probe of setPort goes through the tunnel on its own socket, before checkMail; after it nothing may arrive.
-        assert not [e for e in uni if first < e["time"] < removed], f"{label}: the add-on fetched while the entry stood: {uni}"
+        assert not [e for e in uni if first < e["time"] < direct], f"{label}: the add-on fetched while the entry stood: {uni}"
+        # Thunderbird's own fetch went direct and was still open when the entry went; it is closed then,
+        # well before the fake server drops it after 8 s.
+        opened = [e for e in uni if e["kind"] == "imap" and direct < e["time"] < removed and e["peer"] != "127.0.0.9"]
+        assert opened, f"{label}: Thunderbird's own fetch did not go direct while the entry stood: {uni}"
+        closes = {e["connection"]: e["time"] for e in events if e["kind"] == "imap_closed" and e["host"] == UNI}
+        for e in opened:
+            assert closes.get(e["connection"], removed + 99) > removed, f"{label}: the direct connection was gone before the entry: {e}"
+            assert closes.get(e["connection"], removed + 99) < removed + 3, f"{label}: the direct connection stayed open after the entry went: {e}, {closes}"
         assert next({"recovered": r["recovered"], "badge": r["badge"]} for r in records if "recovered" in r) == {"recovered": None, "badge": ""}, records
         after = [e for e in uni if e["time"] > second]
         assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: no fetch through the tunnel after the entry went: {uni}"
         print(f"PASS {label}: entry {UNI} in \"No proxy for\": state Proxy exception with badge !, no fetch and nothing at the "
-              f"university host although the tunnel port was set ({first:.0f}); entry removed: recovered without a restart, "
-              f"fetch through the tunnel", flush=True)
+              f"university host although the tunnel port was set ({first:.0f}); Thunderbird's own direct connection closed "
+              f"when the entry went; entry removed: recovered without a restart, fetch through the tunnel", flush=True)
 
     # ----- password prompt on the fetch after connecting --------------------------------
     def prompt(self, binary, version):

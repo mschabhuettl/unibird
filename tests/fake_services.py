@@ -46,7 +46,8 @@ async def imap(reader, writer):
             parts = line.decode().strip().split(" ", 2)
             if len(parts) < 2:
                 continue
-            tag, command = parts[:2]
+            # IMAP commands are case-insensitive; Thunderbird sends them in lower case.
+            tag, command = parts[0], parts[1].upper()
             output = []
             if command == "CAPABILITY":
                 output = ["* CAPABILITY IMAP4rev1"]

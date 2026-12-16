@@ -16,6 +16,11 @@ async function fetchWithTunnel() {
   await pause(1500);
   log({ bypassed: bypass, key: state.key, badge: await browser.browserAction.getBadgeText({}), title: await browser.browserAction.getTitle({}) });
   await fetchWithTunnel();
+  // Thunderbird's own fetch goes direct while the entry stands; that connection is still open
+  // when the entry goes, and must be closed then.
+  log({ direct: Date.now() / 1000 });
+  await browser.unibird.testBiff();
+  await pause(2000);
   // The entry removed: the state recovers without a restart, and the add-on fetches again.
   log({ removed: Date.now() / 1000 });
   await browser.unibird.testSetPref("network.proxy.no_proxies_on", "");
