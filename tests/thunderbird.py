@@ -978,16 +978,35 @@ class NotExercised(AssertionError):
     """The take-over run ended before any connection went through the foreign server."""
 
 
+def work_directory(parent):
+    """A fresh run directory; all runs share one parent, unibird-tests."""
+    base = Path(parent or tempfile.gettempdir()) / "unibird-tests"
+    base.mkdir(exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="run-", dir=base))
+
+
+def finish_work(work, passed, keep=3):
+    """A passed run leaves nothing; after a failed one the latest `keep` runs stay for inspection."""
+    if passed:
+        shutil.rmtree(work)
+        return
+    others = sorted((path for path in work.parent.iterdir() if path.is_dir() and path.name.startswith("run-") and path != work),
+                    key=lambda path: path.stat().st_mtime)
+    for old in others[:max(0, len(others) - (keep - 1))]:
+        shutil.rmtree(old)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--only", help="comma-separated: " + ",".join(MODES))
-    parser.add_argument("--work", type=Path, help="parent of the work directory (default: the system temp directory); "
-                        "it holds copies of Thunderbird, several hundred MB")
+    parser.add_argument("--work", type=Path, help="where unibird-tests/ holds the runs (default: the system temp directory); "
+                        "each holds copies of Thunderbird, several hundred MB; a passed run is removed, the latest three failed ones stay")
     args = parser.parse_args()
     modes = args.only.split(",") if args.only else MODES
     assert set(modes) <= set(MODES), modes
-    work = Path(tempfile.mkdtemp(prefix="unibird-tests-", dir=args.work))
+    work = work_directory(args.work)
+    passed = False
     print(f"Artifacts: {work}", flush=True)
     ca, cert, key = certificates(work)
     config = {name: available_port() for name in ("imap", "smtp", "https", "login", "twofa", "proxy", "spare", "imap_password")}
@@ -1077,10 +1096,12 @@ def main():
                     services = start_services()
                     suite.services = services
         print("Thunderbird integration: PASS", flush=True)
+        passed = True
     finally:
         services.terminate()
         services.wait()
         log.close()
+        finish_work(work, passed)
 
 
 if __name__ == "__main__":
