@@ -442,7 +442,8 @@ class Suite:
         self.common(output, events, label)
         records = self.records(output)
         window = next((r["mailWindow"] for r in records if "mailWindow" in r), None)
-        assert window and (window["msgWindow"] or not window["msgWindowInterface"]), f"{label}: no main mail window with a msgWindow: {window}"
+        assert window and window["window"] and (window["msgWindow"] or not window["msgWindowInterface"]), \
+            f"{label}: no main mail window (with a msgWindow up to 140 ESR): {window}"
         checked = next(r["checkMail"] for r in records if "checkMail" in r)
         arrived = [e for e in events if e["kind"] == "imap_password" and e["host"] == UNI]
         assert arrived and all(e["peer"] == "127.0.0.9" for e in arrived), f"{label}: not through the tunnel: {arrived}"

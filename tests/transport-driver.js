@@ -12,7 +12,7 @@ async function send(identityId) {
   if (FIXTURE.prompt) {
     // Once the main window stands: every dialog watched, then connected and the add-on's own fetch.
     let window;
-    for (let tries = 0; tries < 40 && !(window = await browser.unibird.testMailWindow()).msgWindow && window.msgWindowInterface; tries++) await pause(500);
+    for (let tries = 0; tries < 40 && !((window = await browser.unibird.testMailWindow()).window && (window.msgWindow || !window.msgWindowInterface)); tries++) await pause(500);
     log({ mailWindow: window });
     await browser.unibird.testWatchPrompt();
     await browser.unibird.choose("account1", true);

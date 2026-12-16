@@ -101,13 +101,16 @@ test("the fetch after connecting is interactive, so Thunderbird asks for a missi
   // Without a main window nothing fails: the fetch is not interactive.
   f.windows.mail = null;
   await f.api.checkMail();
-  // Thunderbird 162 has no nsIMsgWindow; a flag makes the fetch interactive.
+  // Thunderbird 162 has no nsIMsgWindow; a flag makes the fetch interactive, only with a mail window.
   delete f.ci.nsIMsgWindow;
   await f.api.checkMail();
-  assert.equal(biffs.length, 3);
+  f.windows.mail = {};
+  await f.api.checkMail();
+  assert.equal(biffs.length, 4);
   assert.equal(biffs[0], msgWindow);
   assert.equal(biffs[1], null);
-  assert.equal(biffs[2], true);
+  assert.equal(biffs[2], false);
+  assert.equal(biffs[3], true);
 });
 test("startup guard is persisted and restored on disabling", async () => {
   const f = fixture();
