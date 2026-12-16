@@ -153,6 +153,7 @@ async function sessionEnded() {
 // The helper last reported a tunnel of this profile running: it can be ended, whatever the state.
 let ownTunnel = false;
 async function helperStatus() {
+  const version = generation;
   if ((await browser.runtime.getPlatformInfo()).os !== "linux") throw new Error("helper_missing");
   const response = await native({ action: "status" }).catch(error => {
     throw /No such native application/.test(error.message) ? new Error("helper_missing") : error;
@@ -163,7 +164,8 @@ async function helperStatus() {
   if (!Array.isArray(response.missing) || response.missing.length || typeof response.running !== "boolean") throw new Error("helper_missing");
   // A starting tunnel runs but has no port yet: its proxy does not listen yet.
   if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
-  ownTunnel = response.running && !response.foreign;
+  // An answer from before a disconnect or another attempt says nothing about the tunnel now.
+  if (version === generation) ownTunnel = response.running && !response.foreign;
   return response;
 }
 

@@ -783,3 +783,23 @@ test("the popup's view carries the \"No proxy for\" warning", async () => {
   await f.listeners.message({ action: "refresh" });
   assert.equal((await f.listeners.message({ action: "view" })).bypass, "mail.test");
 });
+test("a status answer that arrives after disconnecting does not offer disconnecting again", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+  f.setStatus(running);
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.message({ action: "view" })).running, true);
+  let release = null;
+  f.hooks.status = () => (release ? null : new Promise(resolve => { release = resolve; }));
+  const refreshing = f.listeners.message({ action: "refresh" });
+  for (let i = 0; i < 50 && !release; i++) await tick();
+  assert.ok(release, "the refresh never asked for the status");
+  f.setStatus({ running: false, missing: [] });
+  await f.listeners.message({ action: "disconnect" });
+  release(running);
+  await refreshing;
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.running, false, `stale answer taken: ${view.key}`);
+});
