@@ -1452,7 +1452,13 @@ test("a check that failed once blocks no longer after a check that went through"
   assert.equal(await again, true);
   f.changed("mail.server.server1.port");
   assert.equal((await route()).port, 1080, "a check that went through still blocked");
+  // Until the queued check ran, only a university endpoint that no rule covers waits.
+  const decide = (host, port) => new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: host, port } }, null, { onProxyFilterResult: resolve }));
+  assert.equal((await decide("mail.test", 2700))?.port, 43210);
+  assert.equal(await decide("other.test", 443), null);
   await new Promise(resolve => setImmediate(resolve));
+  // One turn later the queued check ran: free.
+  assert.equal(await decide("mail.test", 2700), null, "still blocked after the queued check ran");
 });
 test("after a dispatch that went through again the filter queues no more", async () => {
   const f = fixture();
@@ -1528,7 +1534,7 @@ test("a change of the \"No proxy for\" list closes nothing while the mapping is 
 // Across two decisions, before the queued check: one or two changes, each told of at one call and
 // held at a later one. A decision for a new endpoint that returns direct after its change was held
 // is a fault; once the queued checks ran, nothing outside the rules stays blocked.
-test("changes told of and held at any call across two decisions never go direct, and nothing stays blocked", { timeout: 600000 }, async () => {
+test("changes told of before or during two decisions and held at any later call never go direct, and nothing stays blocked", { timeout: 600000 }, async () => {
   const third = () => ({ key: "account3", incomingServer: { key: "server3", type: "imap", hostName: "mail.test", username: "third", prettyName: "Third", port: 1993, socketType: 3, closeCachedConnections() {}, performBiff() {} },
     identities: [{ key: "id5", email: "third@private.test" }] });
   const counting = (accounts, tick) => {
@@ -1554,7 +1560,7 @@ test("changes told of and held at any call across two decisions never go direct,
     const run = async events => {
       let active = false, count = 0;
       const held = new Set(), done = [];
-      const state = await make(() => {
+      const tick = () => {
         if (!active) return;
         count++;
         for (const [kind, change] of events.get(count) || []) {
@@ -1564,7 +1570,8 @@ test("changes told of and held at any call across two decisions never go direct,
           done.push(kind + change);
           active = true;
         }
-      });
+      };
+      const state = await make(tick);
       await settle();
       const { f } = state;
       const faults = [];
@@ -1573,7 +1580,10 @@ test("changes told of and held at any call across two decisions never go direct,
         if (result && held.has(change)) faults.push(`${change} direct after its change was held`);
       };
       f.changed("mail.smtpserver.smtp1.port");
+      // Call 0: before the first decision.
+      count = -1;
       active = true;
+      tick();
       await decide("A");
       await decide("B");
       active = false;
@@ -1596,14 +1606,14 @@ test("changes told of and held at any call across two decisions never go direct,
       if (result.faults.length) { faulty++; sample ||= `${JSON.stringify([...events])}: ${result.faults}`; }
     };
     const limit = 2 * calls + 4;
-    for (let i = 1; i <= limit; i++) for (let j = i + 1; j <= limit; j++) {
+    for (let i = 0; i <= limit; i++) for (let j = i + 1; j <= limit; j++) {
       const events = new Map();
       add(events, i, ["tell", "A"]);
       add(events, j, ["hold", "A"]);
       await record(events, 2);
     }
     const step = Math.max(1, Math.ceil(limit / 7));
-    for (let i = 1; i <= limit; i += step) for (let j = i + 1; j <= limit; j += step) for (let k = 1; k <= limit; k += step) for (let l = k + 1; l <= limit; l += step) {
+    for (let i = 0; i <= limit; i += step) for (let j = i + 1; j <= limit; j += step) for (let k = 0; k <= limit; k += step) for (let l = k + 1; l <= limit; l += step) {
       const events = new Map();
       add(events, i, ["tell", "A"]);
       add(events, j, ["hold", "A"]);

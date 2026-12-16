@@ -19,9 +19,6 @@ let failed = false;
 let undispatched = false;
 // A save that has not fully gone through: the next check stores the mapping again.
 let unsaved = false;
-// A change was told of and no queued check has run settled since: Thunderbird may hold it only
-// after a check read. Until then a university endpoint that no rule covers waits.
-let unsure = false;
 let deadSocket = null;
 let deadPort = 9;
 let university;
@@ -351,7 +348,6 @@ function queueCheck() {
       // may have checked before Thunderbird held the change.
       try {
         if (filter) check();
-        if (!pending) unsure = false;
       } catch (_) { /* The flag stands: the filter checks before its next decision. */ }
     });
     undispatched = false;
@@ -368,7 +364,7 @@ const preferenceObserver = {
       // Thunderbird writes some prefs before it holds the change (an account's identities):
       // checked now, by the filter before its next decision, and right after. The flag stands
       // before anything can fail, and this check leaves it, as the change may not be held yet.
-      pending = unsure = true;
+      pending = true;
       if (!queued || undispatched) queueCheck();
       protectCandidates();
       validateMapping();
@@ -381,7 +377,7 @@ const preferenceObserver = {
 const serverListener = {
   QueryInterface: ChromeUtils.generateQI(["nsIIncomingServerListener"]),
   onServerLoaded() {
-    pending = unsure = true;
+    pending = true;
     if (!queued || undispatched) queueCheck();
     protectCandidates();
     validateMapping();
@@ -416,8 +412,9 @@ function register() {
           if (undispatched) queueCheck();
           // A change told of during the check may not be in what it read: checked once more. Still
           // unsettled after that, or failed, university hosts stay blocked. A told change may be
-          // held only after the reads: a university endpoint that no rule covers waits for a
-          // queued check that ran settled, across decisions.
+          // held only after the reads: while the check queued after it has not run, across
+          // decisions, a university endpoint that no rule covers waits. Normally that is one turn
+          // of the main thread; while queuing fails, until it works again.
           let unsettled = false;
           try {
             check();
@@ -426,7 +423,7 @@ function register() {
               unsettled = pending;
             }
           } catch (_) { /* Marked as failed. */ }
-          if ((failed || unsettled || (unsure && !policy.matches(mapping?.rules || [], uri.asciiHost, port))) &&
+          if ((failed || unsettled || (queued && !policy.matches(mapping?.rules || [], uri.asciiHost, port))) &&
             university.mailHosts.includes(uri.asciiHost.toLowerCase())) throw new Error("check_pending");
         }
         if (mapping?.enabled && policy.matches(mapping.rules, uri.asciiHost, port)) {
@@ -542,7 +539,6 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     undispatched = false;
     unsaved = false;
     closePending = false;
-    unsure = false;
     deadSocket?.close();
     deadSocket = null;
     // On an update the guard stays on, so Thunderbird does not fetch mail directly in the
