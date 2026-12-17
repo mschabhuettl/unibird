@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 import unittest
 import zipfile
 
@@ -35,6 +36,46 @@ class BuildTests(unittest.TestCase):
         with tarfile.open(ROOT / f"dist/unibird-helper-{version}.tar.gz") as archive:
             self.assertEqual({Path(name).name for name in archive.getnames()},
                              {"unibird.py", "install.py", "uninstall.py", "README.md", "README.de.md", "LICENSE"})
+
+    def test_update_manifest_and_packaging_follow_the_built_packages(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import release_files
+        manifest = json.loads((ROOT / "addon/manifest.json").read_text())
+        gecko = manifest["browser_specific_settings"]["gecko"]
+        self.assertEqual(gecko["update_url"], "https://raw.githubusercontent.com/mschabhuettl/unibird/main/updates.json")
+        document = json.loads((ROOT / "updates.json").read_text())
+        self.assertEqual(list(document["addons"]), [gecko["id"]])
+        subprocess.run([sys.executable, ROOT / "scripts/build.py"], cwd=ROOT, check=True, capture_output=True)
+        version = manifest["version"]
+        xpi, helper = (hashlib.sha256((ROOT / "dist" / name).read_bytes()).hexdigest()
+                       for name in (f"unibird-{version}.xpi", f"unibird-helper-{version}.tar.gz"))
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            for name in ("updates.json", "packaging/arch/PKGBUILD", "packaging/fedora/unibird-helper.spec"):
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_text((ROOT / name).read_text())
+            release_files.check(work, manifest, xpi, helper)
+            # After the release: the update entry and both packages name exactly what was built.
+            release_files.write(work, manifest, xpi, helper)
+            release_files.check(work, manifest, xpi, helper)
+            entry = json.loads((work / "updates.json").read_text())["addons"][gecko["id"]]["updates"]
+            self.assertEqual(entry, [{"version": version,
+                                      "update_link": f"https://github.com/mschabhuettl/unibird/releases/download/v{version}/unibird-{version}.xpi",
+                                      "update_hash": f"sha256:{xpi}",
+                                      "applications": {"gecko": {"strict_min_version": gecko["strict_min_version"],
+                                                                 "strict_max_version": gecko["strict_max_version"]}}}])
+            self.assertIn(f"sha256sums=('{helper}')", (work / "packaging/arch/PKGBUILD").read_text())
+            self.assertIn(f"%global sha256 {helper}", (work / "packaging/fedora/unibird-helper.spec").read_text())
+            # A package changed after that no longer matches: the build fails instead of drifting apart.
+            with self.assertRaises(SystemExit):
+                release_files.check(work, manifest, "0" * 64, helper)
+            with self.assertRaises(SystemExit):
+                release_files.check(work, manifest, xpi, "0" * 64)
+            # A newer version than the one built is an error; an older one is the published release.
+            older = dict(manifest, version="99.0.0")
+            with self.assertRaises(SystemExit):
+                release_files.check(work, dict(manifest, version="0.0.1"), xpi, helper)
+            release_files.check(work, older, xpi, helper)
 
     def test_every_german_document_has_an_english_one_with_as_many_headings(self):
         headings = lambda path: len(re.findall(r"^#", re.sub(r"(?ms)^```.*?^```", "", path.read_text()), re.M))

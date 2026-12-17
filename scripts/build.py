@@ -4,15 +4,19 @@
 import gzip
 import hashlib
 import io
+import json
 from pathlib import Path
+import sys
 import tarfile
 import zipfile
 from package import addon_entries
+import release_files
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist"
 OUT.mkdir(exist_ok=True)
-version = "0.1.1"
+manifest = json.loads((ROOT / "addon/manifest.json").read_text())
+version = manifest["version"]
 xpi = OUT / f"unibird-{version}.xpi"
 with zipfile.ZipFile(xpi, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
     for name, data in addon_entries().items():
@@ -37,6 +41,11 @@ with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archiv
 helper = OUT / f"unibird-helper-{version}.tar.gz"
 with helper.open("wb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed:
     compressed.write(buffer.getvalue())
-checksums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in (xpi, helper))
+sums = [hashlib.sha256(path.read_bytes()).hexdigest() for path in (xpi, helper)]
+# --release, once the release holds these packages: updates.json and the packaging name them.
+if sys.argv[1:] == ["--release"]:
+    release_files.write(ROOT, manifest, *sums)
+release_files.check(ROOT, manifest, *sums)
+checksums = "".join(f"{value}  {path.name}\n" for value, path in zip(sums, (xpi, helper)))
 (OUT / "SHA256SUMS").write_text(checksums)
 print(checksums, end="")

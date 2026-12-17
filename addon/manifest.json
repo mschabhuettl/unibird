@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "UniBird",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "__MSG_description__",
   "default_locale": "en",
   "author": "Matthias Schabh\u00fcttl",
@@ -9,7 +9,8 @@
     "gecko": {
       "id": "unibird@mschabhuettl.github.io",
       "strict_min_version": "140.0",
-      "strict_max_version": "162.*"
+      "strict_max_version": "163.*",
+      "update_url": "https://raw.githubusercontent.com/mschabhuettl/unibird/main/updates.json"
     }
   },
   "permissions": [

@@ -24,12 +24,24 @@ const lint = spawnSync(process.execPath, ["node_modules/@thunderbirdops/webext-l
   `dist/unibird-${version}.xpi`, "--allow-experiments", "--eslint", "--cdn-lib-lookup", "false",
   "--warnings-as-errors", "--report-format", "json"], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
 if (lint.stderr) process.stderr.write(lint.stderr);
+// UniBird updates itself from its GitHub releases: the one finding that says so is expected, for
+// exactly the update address in the manifest. Every other finding fails as before.
+const { update_url: updates } = JSON.parse(readFileSync("addon/manifest.json", "utf8")).browser_specific_settings.gecko;
+const expected = finding => finding.ruleId === "update-url" && finding.file === "manifest.json" && finding.item === updates;
+let report;
 try {
-  const report = JSON.parse(lint.stdout);
-  console.log("Thunderbird lint:", JSON.stringify(report.summary));
-  for (const finding of report.findings) console.log(JSON.stringify(finding));
+  report = JSON.parse(lint.stdout);
 } catch (_) {
   process.stderr.write(lint.stdout || "Linter returned no report.\n");
   process.exit(1);
 }
-process.exit(lint.status ?? 1);
+console.log("Thunderbird lint:", JSON.stringify(report.summary));
+for (const finding of report.findings) console.log(expected(finding) ? "Expected:" : "", JSON.stringify(finding));
+const others = report.findings.filter(finding => !expected(finding));
+const announced = report.findings.length - others.length;
+if (announced !== 1) {
+  console.error(`Expected exactly one update-url finding for ${updates}, found ${announced}.`);
+  process.exit(1);
+}
+// The linter's exit status counts the expected finding too; with no other finding, it passes.
+process.exit(others.length || (lint.status !== 0 && lint.status !== 1) ? 1 : 0);
