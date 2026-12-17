@@ -1191,3 +1191,20 @@ test("a status answer that a connect made stale does not end the wish to connect
   assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
   assert.ok(!f.counters.messages.some(message => message.action === "stop"), "the wanted tunnel was stopped");
 });
+test("a connect clicked while an unusable account's check is still reading keeps the wish to connect", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  await settle();
+  let release = null;
+  const unusable = { mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null };
+  f.browser.unibird.inspect = () => (release ? unusable : new Promise(resolve => { release = () => resolve(unusable); }));
+  f.setStatus({ running: false, missing: [] });
+  const checking = f.listeners.message({ action: "refresh" });
+  for (let i = 0; i < 50 && !release; i++) await tick();
+  const saved = f.counters.saved.length;
+  f.listeners.message({ action: "connect" });
+  await tick();
+  release();
+  await checking;
+  await settle();
+  assert.ok(!f.counters.saved.slice(saved).some(values => values.wantConnection === false), "the wish clicked during the check was ended");
+});
