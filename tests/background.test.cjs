@@ -1223,3 +1223,35 @@ test("a disconnect whose stop reports the tunnel still running ends in an error"
   const view = await f.listeners.message({ action: "view" });
   assert.deepEqual([view.key, view.error, view.stopPending], ["error", "stop_error", true]);
 });
+test("a status answer taken while an earlier stop hangs does not end the wish of a connect that took over the tunnel", async () => {
+  // The first check's status request is still out when Disconnect is clicked.
+  let release = null;
+  const held = { status: () => (release ? null : new Promise(resolve => { release = resolve; })) };
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true }, hooks: held });
+  const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+  f.setStatus(running);
+  for (let i = 0; i < 50 && !release; i++) await tick();
+  assert.ok(release, "the first check never asked the helper");
+  const send = f.browser.runtime.sendNativeMessage;
+  let hanging = false;
+  f.browser.runtime.sendNativeMessage = async (name, message) => {
+    if (message.action === "stop") { hanging = true; return new Promise(() => {}); }
+    return send(name, message);
+  };
+  // The stop of this disconnect never answers.
+  f.listeners.message({ action: "disconnect" });
+  for (let i = 0; i < 50 && !hanging; i++) await tick();
+  assert.ok(hanging);
+  release(running);
+  await settle();
+  // Connecting takes over the tunnel that still runs.
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && (await f.listeners.message({ action: "view" })).key !== "connected"; i++) await tick();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+  const saved = f.counters.saved.length;
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  await f.listeners.message({ action: "refresh" });
+  await settle();
+  assert.ok(!f.counters.saved.slice(saved).some(values => values.wantConnection === false), "an answer taken while the stop hangs ended the wish");
+});
