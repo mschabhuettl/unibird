@@ -1147,6 +1147,11 @@ test("after a stop whose request failed, a later status marks the own tunnel aga
   };
   await f.listeners.message({ action: "disconnect" });
   assert.ok(failed);
+  // The owed stop goes through at the next check: the tunnel is no longer marked as running.
+  f.setStatus({ running: false, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.message({ action: "view" })).running, false);
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
   await f.listeners.message({ action: "connect" });
   for (let i = 0; i < 50 && (await f.listeners.message({ action: "view" })).key !== "connected"; i++) await tick();
   const view = await f.listeners.message({ action: "view" });
