@@ -141,6 +141,8 @@ async function disconnect() {
   loginAbort?.abort();
   connecting = false;
   connectedSince = null;
+  // Shown at once; a stop that fails or another attempt writes its own state later.
+  state = { key: "disconnected", checked: Date.now(), expires: null, error: null };
   await intent(false);
   await browser.unibird.setPort(0);
   if (loginWindow !== null) await browser.windows.remove(loginWindow).catch(() => {});
@@ -196,12 +198,15 @@ async function refreshOnce() {
   applyBypass(inspected.bypass);
   if (!candidate || !inspected.valid) {
     await browser.unibird.setPort(0);
-    // A tunnel of this profile may run, for instance from before a restart: it can be ended.
-    // Status requests keep it alive, so a stop still owed is tried again and one not wanted done.
+    // A tunnel of this profile may run, for instance from before a restart. No mail can use it
+    // while the account cannot be used, and status requests keep it alive: it is stopped, also
+    // when wanted, and a stop still owed is tried again. Offered for disconnecting meanwhile.
     try {
       if (!stopPending) await helperStatus();
-      if (stopPending || (ownTunnel && !wantConnection)) await stopTunnel();
+      if (stopPending || ownTunnel) await stopTunnel();
     } catch (_) { /* Shown once the account can be used again. */ }
+    // Without a tunnel the wish ends, so the helper is not started every 10 s.
+    if (wantConnection && !stopPending && !ownTunnel) await intent(false);
     // An account that gained a mail server is there, but blocked until it is confirmed again.
     // Off only while the mapping holds this account switched off; else its mail is blocked.
     const off = candidate && inspected.mapping?.accountId === selected && inspected.mapping.enabled === false;
@@ -416,24 +421,38 @@ async function signIn(version, existing) {
   if (version !== generation) await stopTunnel();
 }
 
-browser.compose.onBeforeSend.addListener(async (tab, details) => {
+// The compose window waits for the send check: reads of the Experiment that do not answer within
+// this time hold the mail. They normally take milliseconds; the helper's own limit is 12 s.
+const SEND_CHECK = 5000;
+async function sendReads() {
   // Read afresh: the mapping, which the filter uses, names the account, and the "No proxy for"
   // list may have changed before its notification arrived.
   const inspected = await browser.unibird.inspect();
   applyBypass(inspected.bypass);
-  const candidates = await browser.unibird.candidates();
-  const chosen = inspected.mapping?.accountId ? candidates.find(item => item.id === inspected.mapping.accountId) : null;
-  // Switched off by the user: sent as Thunderbird does.
-  if (chosen && inspected.mapping.enabled === false) return {};
-  // Before an account is confirmed, or once the confirmed one is gone, the filter blocks every
-  // candidate; a "No proxy for" entry overrides it, so their university mail is held while the
-  // warning stands.
-  const holding = chosen ? [chosen] : inspected.bypass ? candidates : [];
-  // Only identities sending through an outgoing server on the university list use the tunnel.
-  if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return {};
+  return { inspected, candidates: await browser.unibird.candidates() };
+}
+browser.compose.onBeforeSend.addListener(async (tab, details) => {
+  let timer;
   try {
+    const { inspected, candidates } = await Promise.race([sendReads(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("send_check_timeout")), SEND_CHECK); })]);
+    clearTimeout(timer);
+    const chosen = inspected.mapping?.accountId ? candidates.find(item => item.id === inspected.mapping.accountId) : null;
+    // Switched off by the user: sent as Thunderbird does.
+    if (chosen && inspected.mapping.enabled === false) return {};
+    // Before an account is confirmed, or once the confirmed one is gone, the filter blocks every
+    // candidate; a "No proxy for" entry overrides it, so their university mail is held while the
+    // warning stands.
+    const holding = chosen ? [chosen] : inspected.bypass ? candidates : [];
+    // Only identities sending through an outgoing server on the university list use the tunnel.
+    if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return {};
     await refresh();
     if (state.key === "connected" && !bypass) return {};
+  } catch (_) {
+    // A read that failed or did not answer leaves open whose mail this is: held, whatever the identity.
+    clearTimeout(timer);
+  }
+  try {
     await browser.windows.create({ url: "blocked.html", type: "popup", width: 440, height: 240 });
   } catch (_) { /* A failed notice must still cancel the send. */ }
   return { cancel: true };
