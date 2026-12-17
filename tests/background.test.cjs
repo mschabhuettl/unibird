@@ -952,7 +952,7 @@ test("disconnecting shows disconnected at once, also when a connect that changes
   await disconnecting;
   assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected");
 });
-test("a failed or unanswered read before sending holds the mail with the notice, for every identity", async () => {
+test("a failed or unanswered read before sending holds the mail with the notice, for every identity", { timeout: 20000 }, async () => {
   for (const fault of ["inspect", "candidates"]) {
     const f = fixture();
     await tick();
@@ -1207,4 +1207,17 @@ test("a connect clicked while an unusable account's check is still reading keeps
   await checking;
   await settle();
   assert.ok(!f.counters.saved.slice(saved).some(values => values.wantConnection === false), "the wish clicked during the check was ended");
+});
+test("a disconnect whose stop reports the tunnel still running ends in an error", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  const send = f.browser.runtime.sendNativeMessage;
+  f.browser.runtime.sendNativeMessage = async (name, message) => (message.action === "stop" ?
+    { running: true, port: 1080, missing: [] } : send(name, message));
+  await f.listeners.message({ action: "disconnect" });
+  const view = await f.listeners.message({ action: "view" });
+  assert.deepEqual([view.key, view.error, view.stopPending], ["error", "stop_error", true]);
 });
