@@ -10,6 +10,7 @@ import errno
 import re
 import base64
 import hashlib
+import http.server
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -43,6 +45,8 @@ ENV_PREFS = {
     "network.captive-portal-service.enabled": False, "network.connectivity-service.enabled": False,
     "browser.region.network.url": "", "browser.region.update.enabled": False,
     "extensions.webextOptionalPermissionPrompts": False,
+    # The package names the real update address; no run may ask it or replace the package under test.
+    "extensions.update.enabled": False,
 }
 
 
@@ -98,11 +102,13 @@ class Suite:
         self.force_not_exercised = int(os.environ.get("UNIBIRD_FORCE_NOT_EXERCISED", "0"))
 
     # ----- packages -------------------------------------------------------------------
-    def package(self, path, mode, fixture, version=None):
+    def package(self, path, mode, fixture, version=None, updates=None):
         entries = {name: data for name, data in addon_entries().items()}
         manifest = json.loads(entries["manifest.json"])
         if version:
             manifest["version"] = version
+        if updates:
+            manifest["browser_specific_settings"]["gecko"]["update_url"] = updates
         manifest["permissions"] += ["compose.send", f"https://{UNI}/*"]
         product = mode in ("product", "auto", "nohelper", "lifecycle", "bypass")
         base = ["university.js", "policy.js"]
@@ -161,7 +167,7 @@ class Suite:
             api = f"const FIXTURE_BUILD = {json.dumps(manifest['version'])};\n" + api
             functions += [{"name": "testStage", "type": "function", "async": True, "parameters": []},
                           {"name": "testBuild", "type": "function", "async": True, "parameters": []},
-                          {"name": "testLifecycle", "type": "function", "async": True, "parameters": [{"name": "updatePath", "type": "string"}]}]
+                          {"name": "testLifecycle", "type": "function", "async": True, "parameters": []}]
         api = inject(api, "      async inspect() {", extra + "      async inspect() {")
         entries["experiment/api.js"] = api.encode()
         entries["experiment/schema.json"] = json.dumps(schema).encode()
@@ -685,51 +691,88 @@ class Suite:
         label = f"{version}-lifecycle"
         folder, profile = self.profile(label)
         twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
-        fixture = {"update": str(folder / "update.xpi"), "twofa": twofa}
-        self.package(profile / f"extensions/{ADDON_ID}.xpi", "lifecycle", fixture)
-        # The update is the shipped version with one more part.
+        fixture = {"twofa": twofa}
+        # A local update server in place of the release page: the installed package names it, and
+        # it offers the shipped version with one more part.
+        served = folder / "updates"
+        served.mkdir()
+        port = available_port()
+        base = f"http://127.0.0.1:{port}"
         current = json.loads(addon_entries()["manifest.json"])["version"]
-        self.package(folder / "update.xpi", "lifecycle", fixture, version=f"{current}.1")
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "lifecycle", fixture, updates=f"{base}/updates.json")
+        self.package(served / "update.xpi", "lifecycle", fixture, version=f"{current}.1", updates=f"{base}/updates.json")
+        gecko = json.loads(addon_entries()["manifest.json"])["browser_specific_settings"]["gecko"]
+        (served / "updates.json").write_text(json.dumps({"addons": {ADDON_ID: {"updates": [{
+            "version": f"{current}.1", "update_link": f"{base}/update.xpi",
+            "update_hash": "sha256:" + hashlib.sha256((served / "update.xpi").read_bytes()).hexdigest(),
+            "applications": {"gecko": {"strict_min_version": gecko["strict_min_version"], "strict_max_version": gecko["strict_max_version"]}}}]}}}))
+        requests = []
+
+        class Updates(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(served), **kwargs)
+
+            def log_message(self, *args):
+                requests.append((time.time(), self.path))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Updates)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        # Update checks only in this case; plain http for the local server, and nothing fetched
+        # from the add-on repository.
+        (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "extensions.update.enabled": True,
+                                                     "extensions.checkUpdateSecurity": False,
+                                                     "extensions.getAddons.cache.enabled": False,
+                                                     "extensions.systemAddon.update.enabled": False}))
         env = self.home(folder)
         (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
         Path(self.config["end_session"]).unlink(missing_ok=True)
         since = self.mark()
-        output = self.launch(binary, profile, folder / "thunderbird.log", env, 240, done=['"phase":"lifecycleComplete"'])
+        try:
+            # First start: installed, disabled, enabled again, then the update is found and waits;
+            # the add-on's test code quits Thunderbird. Second start: the update applies, then removal.
+            first = self.launch(binary, profile, folder / "thunderbird-0.log", env, 240, done=())
+            restarted = time.time()
+            second = self.launch(binary, profile, folder / "thunderbird-1.log", env, 180, done=['"phase":"lifecycleComplete"'])
+        finally:
+            server.shutdown()
         subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
         events = self.events(since)
+        output = first + second
         errors = [r for r in self.records(output) if "error" in r]
         assert not errors, f"{label}: {errors}"
         records = [r for r in self.records(output) if "phase" in r]
         phases = {r["phase"]: r["at"] for r in records}
+        assert {"installed", "disabled", "reenabled", "enabled", "postponed", "waitingSent", "waitingLate", "updated", "removed",
+                "lifecycleComplete"} <= set(phases), phases
         builds = {r["phase"]: r["build"] for r in records if "build" in r}
-        assert builds == {"installed": current, "enabled": current, "updated": f"{current}.1"}, f"{label}: running code per phase: {builds}"
-        gap = {r["phase"]: r["guard"] for r in records if "guard" in r}
-        assert gap and all(values == [False, False] for values in gap.values()), \
-            f"{label}: the startup guard must stay on between the two versions: {gap}"
-        stored = {r["phase"]: r["mapping"] for r in records if "mapping" in r}
+        assert builds == {"installed": current, "enabled": current, "postponed": current, "waitingLate": current, "updated": f"{current}.1"}, \
+            f"{label}: running code per phase: {builds}"
+        waiting = next(r for r in records if r["phase"] == "postponed")
+        assert waiting["postponed"] and waiting["version"] == current, f"{label}: the update did not wait for the next start: {waiting}"
+        assert [path for _, path in requests][:2] == ["/updates.json", "/update.xpi"], f"{label}: update server requests: {requests}"
+        # While the update waits, the running version's filter stands: nothing goes direct.
+        # IMAP: every connection open while it waits, kept from before or new (Thunderbird reuses an open one).
+        ends = {e["connection"]: e["time"] for e in events if e["kind"] == "imap_closed" and e["host"] == UNI}
+        held = [e for e in events if e.get("host") == UNI and (
+            (e["kind"] == "imap" and e["time"] < restarted and ends.get(e["connection"], float("inf")) > phases["postponed"])
+            or (e["kind"] == "smtp" and phases["postponed"] <= e["time"] < restarted))]
+        assert any(e["kind"] == "imap" for e in held) and any(e["kind"] == "smtp" for e in held), \
+            f"{label}: the accesses while the update waits did not happen: {held}"
+        assert all(e["peer"] == "127.0.0.9" for e in held), f"{label}: direct connection while the update waited: {held}"
+        delivered = [e for e in events if e["kind"] == "message" and e["host"] == UNI and phases["postponed"] <= e["time"] < restarted]
+        assert delivered and all(e["peer"] == "127.0.0.9" for e in delivered), f"{label}: the message sent while waiting: {delivered}"
+        # From the second start until the new version is connected: nothing direct either.
+        started = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and restarted <= e["time"] < phases["updated"]]
+        assert all(e["peer"] == "127.0.0.9" for e in started), f"{label}: direct connection at the start that applied the update: {started}"
         secrets = {r["phase"]: r["secrets"] for r in records if "secrets" in r}
         assert secrets == {"disabled": 1, "lifecycleComplete": 0}, f"{label}: the 2FAuth token must stay on disable and go with removal: {secrets}"
+        stored = {r["phase"]: r["mapping"] for r in records if "mapping" in r}
         assert stored.get("disabled") is True and stored.get("removed") is False, \
             f"{label}: the stored mapping must survive disabling and go with removal: {stored}"
-        assert {"installed", "disabled", "reenabled", "enabled", "updated", "removed", "lifecycleComplete", "gap"} <= set(phases), phases
-        # The gap ends when the new version registers its filter. An access forced into the gap
-        # shows what happens there; the guard stops only Thunderbird's own fetching.
-        gap_end = min(t for t in self.times(output, "UNIBIRD_REGISTERED") if t > phases["gap"])
-        late = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and phases["gap"] <= e["time"] < gap_end]
-        assert any(e["kind"] == "imap" for e in late) and any(e["kind"] == "smtp" for e in late), \
-            f"{label}: the accesses forced into the gap did not happen: {late}"
-        # The message sent in the gap: its SMTP dialogue ends with DATA accepted by the fake server.
-        sent = next((r for r in records if r.get("phase") == "gapSent"), None)
-        delivered = [e for e in events if e["kind"] == "message" and e["host"] == UNI and e["time"] >= phases["gap"]]
-        assert delivered, f"{label}: the message sent in the gap was not delivered: {sent}"
-        direct = [e for e in late if e["peer"] == "127.0.0.1"]
-        # Once the new version's filter stands, everything goes through the proxy again.
-        settled = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and gap_end <= e["time"] < phases["updated"]]
-        assert all(e["peer"] == "127.0.0.9" for e in settled), f"{label}: direct connection after the new filter stood: {settled}"
         summary = []
         # The background reports "enabled" only once connected again; the switch itself is "reenabled".
         for phase, end, peer in [("installed", "disabled", "127.0.0.9"), ("disabled", "reenabled", "127.0.0.1"),
-                                 ("reenabled", "gap", "127.0.0.9"), ("updated", "removed", "127.0.0.9"),
+                                 ("reenabled", "postponed", "127.0.0.9"), ("updated", "removed", "127.0.0.9"),
                                  ("removed", "lifecycleComplete", "127.0.0.1")]:
             # Every IMAP connection open in the phase, new or kept from before: Thunderbird reuses
             # an open one, and one left from an earlier phase would go on its old way.
@@ -745,11 +788,9 @@ class Suite:
         closed = {e["connection"] for e in events if e["kind"] == "imap_closed" and e["time"] <= phases["disabled"] + 0.5}
         assert opened <= closed, "open IMAP connections were not closed on disable"
         print(f"PASS {label}: through the background with automatic sign-in; open IMAP closed on disable; " + "; ".join(summary)
-              + f"; update ran the new code ({builds['updated']}), guard on through a gap of {gap_end - phases['gap']:.0f} s;"
-              f" accesses forced into the gap: {len(late)} ({sorted(e['kind'] for e in late)}), {len(direct)} of them DIRECT;"
-              f" message sent in the gap delivered {'DIRECT' if delivered[0]['peer'] == '127.0.0.1' else 'through the proxy'}"
-              f" (TLS {delivered[0]['tls']});"
-              f" after the new filter stood: {len(settled)} connections, all through the proxy;"
+              + f"; update found by Thunderbird's own check on the local server, it waited for the next start ({current} kept running);"
+              f" while it waited: {len(held)} connections ({sorted(e['kind'] for e in held)}), all through the proxy, message delivered through the proxy;"
+              f" the next start ran {builds['updated']}, {len(started)} connections until connected, all through the proxy;"
               " stored mapping and 2FAuth token kept on disable, both gone after removal", flush=True)
 
     # ----- lines 5 to 9: product flows ------------------------------------------------

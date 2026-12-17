@@ -451,6 +451,10 @@ async function sendAllowed(details, late) {
   await refresh();
   return state.key === "connected" && !bypass;
 }
+// Thunderbird installs an update it finds at once, also mid-session, and between the old version's
+// end and the new one's start no filter stands. A listener makes it wait for the next start, where
+// the start-up safeguard holds; it does nothing, so the update is not applied before.
+browser.runtime.onUpdateAvailable.addListener(() => {});
 browser.compose.onBeforeSend.addListener(async (tab, details) => {
   let timer, expired = false;
   try {

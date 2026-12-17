@@ -5,7 +5,7 @@ async testStage() {
 async testBuild() {
   return FIXTURE_BUILD;
 },
-async testLifecycle(updatePath) {
+async testLifecycle() {
   const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
   const current = await AddonManager.getAddonByID("unibird@mschabhuettl.github.io");
   const stage = Services.prefs.getIntPref("unibird.fixture.stage", 0);
@@ -26,28 +26,35 @@ async testLifecycle(updatePath) {
       setTimeout(async () => { await current.enable(); emit("reenabled"); }, 2500);
     } else if (stage === 1) {
       Services.prefs.setIntPref("unibird.fixture.stage", 2);
-      const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-      file.initWithPath(updatePath);
-      const install = await AddonManager.getInstallForFile(file);
-      // The new version starts its Experiment late: a wide gap between the two versions.
-      Services.prefs.setIntPref("unibird.fixture.delay", 8000);
-      await install.install();
-      Services.prefs.clearUserPref("unibird.fixture.delay");
-      const guard = () => ["login_at_startup", "check_new_mail"].map(name => Services.prefs.getBoolPref(`mail.server.server1.${name}`));
-      emit("gap", { guard: guard() });
-      // What a user or the outbox might do in the gap: a folder access and a message sent
-      // through Thunderbird's own SMTP client, as the send path hands it a prepared message.
+      // Thunderbird's own periodic check, as it runs about daily: it asks the update address of
+      // the manifest (here a local server) and installs what it finds, unattended.
+      const { AddonManager: manager, AddonManagerPrivate } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+      await AddonManagerPrivate.backgroundUpdateCheck();
+      let install = null;
+      for (let i = 0; i < 300 && !install; i++) {
+        install = (await manager.getAllInstalls()).find(item => item.addon?.id === current.id && item.state === manager.STATE_POSTPONED) ?? null;
+        if (!install) await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const running = await manager.getAddonByID(current.id);
+      emit("postponed", { build: FIXTURE_BUILD, postponed: Boolean(install), version: running.version,
+        states: (await manager.getAllInstalls()).map(item => [item.addon?.id ?? null, item.state, item.error]) });
+      // What a user or the outbox might do while the update waits: a folder access and a message
+      // sent through Thunderbird's own SMTP client, as the send path hands it a prepared message.
       biff();
       const identity = MailServices.accounts.getAccount("account1").identities[0];
       const message = Services.dirsvc.get("TmpD", Ci.nsIFile);
-      message.append("unibird-gap.eml");
-      await IOUtils.writeUTF8(message.path, `From: ${identity.email}\r\nTo: gap@uni.test\r\nSubject: gap\r\n` +
-        "Message-ID: <gap@uni.test>\r\n\r\nsent in the update gap\r\n");
+      message.append("unibird-waiting.eml");
+      await IOUtils.writeUTF8(message.path, `From: ${identity.email}\r\nTo: waiting@uni.test\r\nSubject: waiting\r\n` +
+        "Message-ID: <waiting@uni.test>\r\n\r\nsent while the update waits\r\n");
       MailServices.outgoingServer.getServerByIdentity(identity).sendMailMessage(message,
-        MailServices.headerParser.parseEncodedHeaderW("gap@uni.test"), [], identity, identity.email, "", null, false,
-        "<gap@uni.test>", { QueryInterface: ChromeUtils.generateQI(["nsIMsgOutgoingListener"]), onSendStart() {},
-          onSendStop(_server, status) { emit("gapSent", { status }); } });
-      setTimeout(() => emit("gapLate", { guard: guard() }), 5000);
+        MailServices.headerParser.parseEncodedHeaderW("waiting@uni.test"), [], identity, identity.email, "", null, false,
+        "<waiting@uni.test>", { QueryInterface: ChromeUtils.generateQI(["nsIMsgOutgoingListener"]), onSendStart() {},
+          onSendStop(_server, status) { emit("waitingSent", { status }); } });
+      setTimeout(async () => {
+        emit("waitingLate", { build: FIXTURE_BUILD, version: (await manager.getAddonByID(current.id)).version });
+        // A regular quit: the next start applies the update.
+        Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit);
+      }, 5000);
     } else {
       await current.uninstall();
       emit("removed");

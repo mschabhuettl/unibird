@@ -26,5 +26,5 @@ async function waitFor(condition, label, seconds = 30) {
   await pause(1000);
   log({ phase: ["installed", "enabled", "updated"][stage], at: Date.now() / 1000, build: await browser.unibird.testBuild() });
   await browser.unibird.checkMail();
-  await browser.unibird.testLifecycle(FIXTURE.update);
+  await browser.unibird.testLifecycle();
 })().catch(error => log({ error: String(error) }));
