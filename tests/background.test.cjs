@@ -1171,3 +1171,23 @@ test("the send hold follows the mapping, not the background's stored choice", as
   f.hooks.bypass = "mail.test";
   assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true, "a protected candidate's university mail was sent on the stored choice");
 });
+test("a status answer that a connect made stale does not end the wish to connect", async () => {
+  let release = null;
+  const held = { status: () => (release ? null : new Promise(resolve => { release = resolve; })) };
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true }, hooks: held });
+  const inspect = f.browser.unibird.inspect;
+  // The first check after the update finds the account unusable for a moment and asks the helper.
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+  f.setStatus(running);
+  for (let i = 0; i < 50 && !release; i++) await tick();
+  assert.ok(release, "the first check never asked the helper");
+  // Connect is clicked meanwhile; it waits for that check, then finds the account still unusable.
+  await f.listeners.message({ action: "connect" });
+  release(running);
+  await settle();
+  assert.ok(!f.counters.saved.some(values => values.wantConnection === false), "a stale status answer ended the wish");
+  f.browser.unibird.inspect = inspect;
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  assert.ok(!f.counters.messages.some(message => message.action === "stop"), "the wanted tunnel was stopped");
+});

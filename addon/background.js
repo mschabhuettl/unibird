@@ -185,8 +185,9 @@ async function helperStatus() {
   if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
   // An answer from before a disconnect or another attempt, or from around a stop, says nothing
   // about the tunnel now.
-  if (version === generation && quiet && before === stops) ownTunnel = response.running && !response.foreign;
-  return response;
+  const accepted = version === generation && quiet && before === stops;
+  if (accepted) ownTunnel = response.running && !response.foreign;
+  return { ...response, accepted };
 }
 
 async function refreshOnce() {
@@ -202,9 +203,10 @@ async function refreshOnce() {
     // Status requests keep it alive, so a stop still owed is tried again and one not wanted done.
     // A wanted one stays: the account may be unusable only for a moment, as at the first check
     // after an update.
+    // Only a current answer, taken while no connect runs, tells that no tunnel of this profile runs.
     let answered = false;
     try {
-      if (!stopPending) { await helperStatus(); answered = true; }
+      if (!stopPending) answered = (await helperStatus()).accepted && version === generation && !connecting;
       if (stopPending || (ownTunnel && !wantConnection)) await stopTunnel();
     } catch (_) { /* Shown once the account can be used again. */ }
     // The helper reports no tunnel of this profile: the wish ends, so it is not started every 10 s.
