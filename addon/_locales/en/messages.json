@@ -134,6 +134,9 @@
   "tunnel_error": {
     "message": "The mail server could not be reached through the tunnel. Please check the connection again."
   },
+  "disconnect_incomplete": {
+    "message": "Disconnecting did not finish: UniBird could not save it or reset the proxy port. It tries again at the next check."
+  },
   "setup_error": {
     "message": "The account settings could not be verified. Please select your account again."
   },

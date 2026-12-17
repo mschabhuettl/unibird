@@ -1324,3 +1324,30 @@ test("a check before sending that answers after the limit changes neither state 
     assert.deepEqual(f.counters.ports.slice(ports), [], `${slow}: a late answer set the port`);
   }
 });
+test("a disconnect left incomplete is finished at the next check: the wish saved again, the error cleared, with its own text", async () => {
+  for (const fault of ["save", "port"]) {
+    const f = fixture();
+    await tick();
+    f.requestConnection();
+    f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+    await f.listeners.message({ action: "refresh" });
+    const setPort = f.browser.unibird.setPort;
+    if (fault === "save") f.hooks.refuseSet = true;
+    else f.browser.unibird.setPort = async () => { throw new Error("unavailable"); };
+    f.setStatus({ running: false, missing: [] });
+    await f.listeners.message({ action: "disconnect" }).catch(() => {});
+    const failed = await f.listeners.message({ action: "view" });
+    assert.deepEqual([failed.key, failed.error], ["error", "disconnect_incomplete"], fault);
+    f.hooks.refuseSet = false;
+    f.browser.unibird.setPort = setPort;
+    const saved = f.counters.saved.length;
+    await f.listeners.message({ action: "refresh" });
+    const view = await f.listeners.message({ action: "view" });
+    assert.deepEqual([view.key, view.error ?? null], ["disconnected", null], `${fault}: the error stayed`);
+    if (fault === "save") assert.ok(f.counters.saved.slice(saved).some(values => values.wantConnection === false), "the wish was not saved again");
+  }
+  for (const locale of ["en", "de"]) {
+    const messages = JSON.parse(require("node:fs").readFileSync(`addon/_locales/${locale}/messages.json`, "utf8"));
+    assert.ok(messages.disconnect_incomplete?.message, `${locale}: no text for an incomplete disconnect`);
+  }
+});

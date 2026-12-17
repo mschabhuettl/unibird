@@ -158,7 +158,7 @@ async function disconnect() {
   // A later attempt has its own state.
   if (version !== generation) return;
   state = { key: stopped && !failed ? "disconnected" : "error", checked: Date.now(), expires: null,
-    error: !stopped ? "stop_error" : failed ? "setup_error" : null };
+    error: !stopped ? "stop_error" : failed ? "disconnect_incomplete" : null };
 }
 
 async function sessionEnded() {
@@ -247,9 +247,14 @@ async function refreshOnce(late = () => false) {
     }
     if (!wantConnection) {
       await browser.unibird.setPort(0);
+      // A disconnect whose save failed is saved again, so a restart does not take the tunnel back.
+      // Failing again, it stays shown.
+      if (state.error === "disconnect_incomplete") {
+        try { await intent(false); } catch (_) { return state; }
+      }
       if (response.running && !await stopTunnel()) { state.key = "error"; state.error = "stop_error"; return state; }
-      // A failed stop or status answer is over once the helper answers normally again.
-      if (state.error === "stop_error" || state.error === "status_error") { state.key = "disconnected"; state.error = null; }
+      // A failed stop, status answer or disconnect is over once the helper answers normally again.
+      if (["stop_error", "status_error", "disconnect_incomplete"].includes(state.error)) { state.key = "disconnected"; state.error = null; }
       if (state.key !== "expired" && state.key !== "error") state.key = "disconnected";
       return state;
     }

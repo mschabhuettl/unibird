@@ -134,6 +134,9 @@
   "tunnel_error": {
     "message": "Der Mailserver wurde durch den Tunnel nicht erreicht. Bitte prüfe die Verbindung erneut."
   },
+  "disconnect_incomplete": {
+    "message": "Das Trennen ist nicht fertig geworden: UniBird konnte es nicht speichern oder den Proxy-Port nicht zurücksetzen. Es versucht es bei der nächsten Prüfung erneut."
+  },
   "setup_error": {
     "message": "Die Kontoeinstellung konnte nicht geprüft werden. Bitte wähle dein Konto erneut aus."
   },
