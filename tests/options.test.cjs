@@ -519,3 +519,22 @@ test("the notice of a held message names a proxy exception as the cause and then
     assert.deepEqual([reason.textContent, connect.hidden], bypass ? ["bypassed_help:mail.test", true] : ["blocked", false]);
   }
 });
+test("the notice of a held message has the elements it fills and draws again when the warning comes or goes", async () => {
+  const html = fs.readFileSync("addon/blocked.html", "utf8");
+  assert.match(html, /<p id="reason"/);
+  assert.match(html, /<button id="connect"/);
+  const reason = { textContent: "" }, connect = { hidden: false };
+  let bypass = "mail.test", listener = null;
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ({ reason, connect })[id] || null };
+  const browser = { i18n: { getMessage: (key, values) => (values ? `${key}:${values.join()}` : key) },
+    runtime: { sendMessage: async () => ({ candidates: [], bypass, key: "connected" }), onMessage: { addListener: fn => { listener = fn; } } } };
+  const context = vm.createContext({ browser, document, URL, URLSearchParams, Number, String, JSON, setInterval, console });
+  vm.runInContext(fs.readFileSync("addon/ui.js", "utf8"), context, { filename: "addon/ui.js" });
+  await settle();
+  assert.deepEqual([reason.textContent, connect.hidden], ["bypassed_help:mail.test", true]);
+  assert.equal(typeof listener, "function", "the notice does not listen for a new drawing");
+  bypass = null;
+  listener({ action: "render" });
+  await settle();
+  assert.deepEqual([reason.textContent, connect.hidden], ["blocked", false]);
+});

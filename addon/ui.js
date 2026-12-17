@@ -229,8 +229,9 @@ if (auto) {
   });
 }
 render();
-if (document.getElementById("status")) {
-  setInterval(render, 1000);
-  // The background asks for it when the "No proxy for" warning comes or goes.
+if (document.getElementById("status")) setInterval(render, 1000);
+// The background asks for it when the "No proxy for" warning comes or goes; the notice of a held
+// message follows it too.
+if (document.getElementById("status") || document.getElementById("reason")) {
   browser.runtime.onMessage.addListener(message => { if (message?.action === "render") render(); });
 }
