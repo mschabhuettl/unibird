@@ -889,39 +889,46 @@ test("a status asked after the click to disconnect and answered after the stop d
   assert.equal(view.key, "disconnected");
   assert.equal(view.running, false, "a status from before the stop offered disconnecting again");
 });
-test("after a start with an account to confirm again, the own tunnel still running is stopped, and offered for disconnecting while the stop fails", async () => {
-  for (const stopFails of [false, true]) {
-    const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
-    f.account.reconfirm = true;
-    f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
-    const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
-    f.setStatus(running);
-    // A stop answer says whether the tunnel still runs.
-    const send = f.browser.runtime.sendNativeMessage;
-    f.browser.runtime.sendNativeMessage = async (name, message) => (message.action === "stop" ? (f.counters.messages.push(message), stopFails ? running : { running: false, missing: [] }) : send(name, message));
-    await settle();
-    const view = await f.listeners.message({ action: "view" });
-    assert.equal(view.key, "reconfirm");
-    assert.ok(f.counters.messages.some(message => message.action === "stop"), "the tunnel no mail can use was not stopped");
-    assert.equal(view.stopPending || view.running, stopFails, `stop fails: ${stopFails}: ${JSON.stringify([view.stopPending, view.running])}`);
-    assert.equal(f.counters.ports.at(-1), 0);
-  }
+test("after a start with an account to confirm again, a running own tunnel can still be ended", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await settle();
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.key, "reconfirm");
+  assert.equal(view.running, true, "the running own tunnel was not seen");
+  assert.equal(f.counters.ports.at(-1), 0);
 });
-test("with an unusable account and a stored wish to connect, the helper is not asked every ten seconds", async () => {
-  for (const tunnel of [false, true]) {
-    const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
-    f.account.reconfirm = true;
-    f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
-    f.setStatus(tunnel ? { running: true, port: 1080, expires: Date.now() + 100000, missing: [] } : { running: false, missing: [] });
-    const send = f.browser.runtime.sendNativeMessage;
-    f.browser.runtime.sendNativeMessage = async (name, message) => { const answer = await send(name, message); if (message.action === "stop") f.setStatus({ running: false, missing: [] }); return answer; };
-    await settle();
-    const before = f.counters.native;
-    for (let second = 10; second <= 60; second += 10) { f.clock.offset += 10000; await f.listeners.alarm({ name: "status" }); await settle(); }
-    assert.ok(f.counters.native - before <= 1, `tunnel ${tunnel}: ${f.counters.native - before} helper requests in 60 s`);
-    const view = await f.listeners.message({ action: "view" });
-    assert.deepEqual([view.key, view.running, view.stopPending], ["reconfirm", false, false]);
-  }
+test("an account that cannot be used at the first check after a start or an update leaves a wanted tunnel running", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  const inspect = f.browser.unibird.inspect;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await settle();
+  assert.ok(!f.counters.messages.some(message => message.action === "stop"), "the wanted tunnel was stopped");
+  f.browser.unibird.inspect = inspect;
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected", "the tunnel was not found again");
+});
+test("with an unusable account and a stored wish to connect but no tunnel, the helper is not asked every ten seconds", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  f.setStatus({ running: false, missing: [] });
+  await settle();
+  const before = f.counters.native;
+  for (let second = 10; second <= 60; second += 10) { f.clock.offset += 10000; await f.listeners.alarm({ name: "status" }); await settle(); }
+  assert.ok(f.counters.native - before <= 1, `${f.counters.native - before} helper requests in 60 s`);
+  const view = await f.listeners.message({ action: "view" });
+  assert.deepEqual([view.key, view.running, view.stopPending], ["reconfirm", false, false]);
+});
+test("with an unusable account, a helper that does not answer keeps the wish to connect", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  f.failStatus(true);
+  await settle();
+  assert.ok(!f.counters.saved.some(values => values.wantConnection === false), "the wish ended without an answer of the helper");
 });
 test("disconnecting shows disconnected at once, also when a connect that changes nothing overtakes its stop", async () => {
   const f = fixture();

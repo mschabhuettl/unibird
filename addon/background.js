@@ -198,15 +198,17 @@ async function refreshOnce() {
   applyBypass(inspected.bypass);
   if (!candidate || !inspected.valid) {
     await browser.unibird.setPort(0);
-    // A tunnel of this profile may run, for instance from before a restart. No mail can use it
-    // while the account cannot be used, and status requests keep it alive: it is stopped, also
-    // when wanted, and a stop still owed is tried again. Offered for disconnecting meanwhile.
+    // A tunnel of this profile may run, for instance from before a restart: it can be ended.
+    // Status requests keep it alive, so a stop still owed is tried again and one not wanted done.
+    // A wanted one stays: the account may be unusable only for a moment, as at the first check
+    // after an update.
+    let answered = false;
     try {
-      if (!stopPending) await helperStatus();
-      if (stopPending || ownTunnel) await stopTunnel();
+      if (!stopPending) { await helperStatus(); answered = true; }
+      if (stopPending || (ownTunnel && !wantConnection)) await stopTunnel();
     } catch (_) { /* Shown once the account can be used again. */ }
-    // Without a tunnel the wish ends, so the helper is not started every 10 s.
-    if (wantConnection && !stopPending && !ownTunnel) await intent(false);
+    // The helper reports no tunnel of this profile: the wish ends, so it is not started every 10 s.
+    if (wantConnection && answered && !ownTunnel) await intent(false);
     // An account that gained a mail server is there, but blocked until it is confirmed again.
     // Off only while the mapping holds this account switched off; else its mail is blocked.
     const off = candidate && inspected.mapping?.accountId === selected && inspected.mapping.enabled === false;
