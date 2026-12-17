@@ -1,12 +1,24 @@
+<img src="addon/icons/bird.svg" alt="UniBird icon" width="64" height="64">
+
 # UniBird
 
 Deutsch: [README.de.md](README.de.md)
+
+[![Release](https://img.shields.io/github/v/release/mschabhuettl/unibird)](https://github.com/mschabhuettl/unibird/releases) [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE) ![Thunderbird 140 to 162](https://img.shields.io/badge/Thunderbird-140%20to%20162-0a84ff) ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
 **Add-on for the student mailbox of the University of Graz**
 
 UniBird does not come from the University of Graz. It is an independent project and not an offering of the university.
 
 In Thunderbird, UniBird sends only the connections to the university mail server through the uniVPN. Everything else on the computer stays as it is: other mail accounts, the browser, routes and DNS. As long as UniBird is running and enabled for the account, university mail fails without the tunnel and does not go out directly, except in the cases named under Limits. If UniBird is turned off, disabled or removed, it protects nothing any more; the only thing left is that the university's mail ports are closed from the outside.
+
+## Quick start
+
+1. From the [release page](https://github.com/mschabhuettl/unibird/releases), download the add-on `unibird-<version>.xpi` and the helper archive `unibird-helper-<version>.tar.gz`.
+2. Unpack the helper archive and run `python3 install.py` in it, without `sudo` (Linux, with `openconnect` and `ocproxy`).
+3. In Thunderbird, install the `.xpi` with "Install Add-on From File", choose "Use this account" in the UniBird settings and "Connect" in the UniBird button.
+
+Requirements, checks and details: [Installation](#installation).
 
 ## What UniBird does
 
@@ -17,6 +29,26 @@ In Thunderbird, UniBird sends only the connections to the university mail server
 - States: Account missing, Confirm the account again (settings), Helper missing, Disabled for this account, Disconnected, Signing in, Connected (with the end of the session), Session expired, In use by another Thunderbird profile, Error. Beside any of them except "Disabled for this account", the warning "Proxy exception: mail goes direct" (see Limits). "Connected" appears only when the helper reports a running tunnel with a port and a test access through the tunnel has reached the mail server. The helper names a port only when the tunnel's own proxy is listening on it; until then the state stays "Signing in".
 - An attempt to send from the university account without a tunnel is held back. The compose window stays open with text and attachments, and a notice offers "Connect". Other accounts never wait and see no notice, except when UniBird's check before sending fails or does not answer within 5 seconds: then every message is held with the notice, as it is open whose mail it is.
 - When the session ends, the state changes, a notification appears, and university mail stays blocked. Without automatic sign-in, it does not reconnect.
+
+## Screenshots
+
+Pictures of the English interface, with an example address (in the repository under `docs/images`).
+
+![The UniBird window while connected: address, state, last check, end of the session and the Disconnect button](docs/images/connected.png)
+
+Connected: the window of the UniBird button shows the address, the state and when the session ends.
+
+![The UniBird window with the warning "Proxy exception: mail goes direct", naming the entry in Thunderbird's "No proxy for" list](docs/images/proxy-exception.png)
+
+An entry in Thunderbird's "No proxy for" list covers the university mail server: UniBird warns and names the entry.
+
+![The notice that holds a message: the university connection is unavailable, with the buttons Connect and Open webmail](docs/images/send-held.png)
+
+Sending from the university account without a tunnel is held; the message stays open with text and attachments.
+
+<img src="docs/images/helper-missing.png" alt="The UniBird window in the state Helper missing, with the button Open release page" width="340"> <img src="docs/images/automatic-sign-in.png" alt="The settings for automatic sign-in with 2FAuth as the source of the one-time code" width="340">
+
+Left: without the helper, the window points to the release page. Right: the optional automatic sign-in in the settings, off by default.
 
 ## What UniBird does not do
 

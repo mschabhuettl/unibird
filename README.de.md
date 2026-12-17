@@ -1,12 +1,24 @@
+<img src="addon/icons/bird.svg" alt="UniBird-Symbol" width="64" height="64">
+
 # UniBird
 
 English: [README.md](README.md)
+
+[![Release](https://img.shields.io/github/v/release/mschabhuettl/unibird)](https://github.com/mschabhuettl/unibird/releases) [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE) ![Thunderbird 140 to 162](https://img.shields.io/badge/Thunderbird-140%20to%20162-0a84ff) ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
 **Add-on für das Studierenden-Postfach der Uni Graz**
 
 UniBird stammt nicht von der Universität Graz. Es ist ein eigenständiges Projekt und kein Angebot der Universität.
 
 UniBird schickt in Thunderbird nur die Verbindungen zum Uni-Mailserver durch das uniVPN. Alles andere auf dem Rechner bleibt, wie es ist: andere Mailkonten, der Browser, Routen und DNS. Solange UniBird läuft und für das Konto eingeschaltet ist, schlägt Uni-Mail ohne Tunnel fehl und geht nicht direkt hinaus, außer in den Fällen unter Grenzen. Ist UniBird ausgeschaltet, deaktiviert oder entfernt, schützt es nichts mehr; dann bleibt nur, dass die Mailports der Universität von außen geschlossen sind.
+
+## Schnellstart
+
+1. Von der [Release-Seite](https://github.com/mschabhuettl/unibird/releases) das Add-on `unibird-<Version>.xpi` und das Helferarchiv `unibird-helper-<Version>.tar.gz` laden.
+2. Das Helferarchiv entpacken und darin `python3 install.py` ausführen, ohne `sudo` (Linux, mit `openconnect` und `ocproxy`).
+3. In Thunderbird die `.xpi` über „Add-on aus Datei installieren“ installieren, in den UniBird-Einstellungen „Dieses Konto verwenden“ wählen und in der UniBird-Schaltfläche „Verbinden“.
+
+Voraussetzungen, Prüfsummen und Einzelheiten: [Installation](#installation).
 
 ## Was UniBird tut
 
@@ -17,6 +29,26 @@ UniBird schickt in Thunderbird nur die Verbindungen zum Uni-Mailserver durch das
 - Zustände: Konto fehlt, Konto neu bestätigen (Einstellungen), Helfer fehlt, Für dieses Konto ausgeschaltet, Getrennt, Anmeldung läuft, Verbunden (mit Ende der Sitzung), Sitzung abgelaufen, Von einem anderen Thunderbird-Profil verwendet, Fehler. Neben jedem davon außer „Für dieses Konto ausgeschaltet“ die Warnung „Proxy-Ausnahme: Mail geht direkt“ (siehe Grenzen). „Verbunden“ erscheint erst, wenn der Helfer einen laufenden Tunnel mit Port meldet und ein Probezugriff durch den Tunnel den Mailserver erreicht hat. Einen Port nennt der Helfer erst, wenn der Proxy des Tunnels selbst darauf lauscht; bis dahin bleibt es bei „Anmeldung läuft“.
 - Ein Sendeversuch vom Uni-Konto ohne Tunnel wird angehalten. Das Verfassenfenster bleibt mit Text und Anhängen offen, ein Hinweis bietet „Verbinden“ an. Andere Konten warten nie und sehen keinen Hinweis, außer wenn UniBirds Prüfung vor dem Senden scheitert oder nicht binnen 5 Sekunden antwortet: Dann wird jede Mail mit dem Hinweis angehalten, weil offen ist, wem sie gehört.
 - Endet die Sitzung, ändert sich der Zustand, es kommt eine Benachrichtigung, und Uni-Mail bleibt gesperrt. Ohne automatische Anmeldung wird nicht neu verbunden.
+
+## Bildschirmfotos
+
+Bilder der englischen Oberfläche, mit einer Beispieladresse (im Repository unter `docs/images`).
+
+![Das UniBird-Fenster im Zustand Verbunden: Adresse, Zustand, letzte Prüfung, Ende der Sitzung und die Schaltfläche Trennen](docs/images/connected.png)
+
+Verbunden: Das Fenster der UniBird-Schaltfläche zeigt die Adresse, den Zustand und wann die Sitzung endet.
+
+![Das UniBird-Fenster mit der Warnung „Proxy-Ausnahme: Mail geht direkt“, die den Eintrag in Thunderbirds Liste „Kein Proxy für“ nennt](docs/images/proxy-exception.png)
+
+Ein Eintrag in Thunderbirds Liste „Kein Proxy für“ deckt den Uni-Mailserver: UniBird warnt und nennt den Eintrag.
+
+![Der Hinweis, der eine Mail anhält: Die Uni-Verbindung ist nicht verfügbar, mit den Schaltflächen Verbinden und Webmail öffnen](docs/images/send-held.png)
+
+Ein Sendeversuch vom Uni-Konto ohne Tunnel wird angehalten; die Mail bleibt mit Text und Anhängen offen.
+
+<img src="docs/images/helper-missing.png" alt="Das UniBird-Fenster im Zustand Helfer fehlt, mit der Schaltfläche zur Release-Seite" width="340"> <img src="docs/images/automatic-sign-in.png" alt="Die Einstellungen der automatischen Anmeldung mit 2FAuth als Quelle des Einmalcodes" width="340">
+
+Links: Ohne Helfer verweist das Fenster auf die Release-Seite. Rechts: die optionale automatische Anmeldung in den Einstellungen, standardmäßig aus.
 
 ## Was UniBird nicht tut
 
