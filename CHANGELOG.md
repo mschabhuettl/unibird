@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- Updates come from the GitHub releases: from this version on, Thunderbird installs new versions by itself. Whoever has 0.1.0 or 0.1.1 installs 0.1.2 once by hand.
+- Thunderbird up to 163.
+- The time limit of the check before sending also covers the check of the connection state; a check that answers after the limit changes nothing.
+- When a "No proxy for" entry holds a message, the notice names the entry as the cause and no longer offers "Connect".
+- If saving or resetting the proxy port fails while disconnecting, the state shows an error instead of "Disconnected".
+- Packaging for the helper on Arch Linux and Fedora (`packaging/`), and a description of the release steps (`docs/release.md`).
+
 ## 0.1.1
 
 - The toolbar button shows the state as a character and tooltip.

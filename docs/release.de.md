@@ -1,0 +1,23 @@
+# Eine Version veröffentlichen
+
+English: [release.md](release.md)
+
+UniBird wird über seine GitHub-Releases verteilt. Thunderbird findet Updates über die Adresse im Manifest (`update_url`), die Datei `updates.json` auf `main`. Weder `updates.json` noch die Dateien unter `packaging/` gehören zu einem Paket; sie nach dem Release zu setzen, ändert also keine Summe.
+
+## Reihenfolge
+
+1. Die Version in `addon/manifest.json`, `package.json` und `package-lock.json` erhöhen, die Version in `CHANGELOG.md` eintragen. `updates.json` und `packaging/` nennen weiter die veröffentlichte Version.
+2. `nice -n 19 npm run check` und der Integrationslauf (siehe README).
+3. Den Commit als `v<Version>` taggen. Aus einem frischen Klon bauen (`npm run build`) und das Release „UniBird <Version>“ mit `unibird-<Version>.xpi`, `unibird-helper-<Version>.tar.gz` und `SHA256SUMS` anlegen. Die hochgeladenen Dateien herunterladen und mit `sha256sum -c SHA256SUMS` prüfen.
+4. Erst dann: `python3 scripts/build.py --release` auf demselben Commit. Es schreibt `updates.json` (Version, Download-Adresse im Release, `sha256` der xpi, die Thunderbird-Versionen aus dem Manifest) und die Summe des Helferarchivs in `packaging/arch/PKGBUILD` und `packaging/fedora/unibird-helper.spec`. Die Summen mit `SHA256SUMS` des Releases vergleichen, diese drei Dateien committen und `main` pushen. Ab jetzt bietet Thunderbird das Update an.
+
+In dieser Reihenfolge nennt `updates.json` nie eine Datei, die noch nicht herunterladbar ist. Jeder Build prüft die drei Dateien: Ein Eintrag für die gebaute Version muss die Summen der eben gebauten Pakete nennen, die Paketierung darf dafür bis zum Release einen Platzhalter nennen; eine neuere Version als die gebaute lässt den Build scheitern.
+
+## Helferpakete
+
+`packaging/arch/PKGBUILD` (AUR) und `packaging/fedora/unibird-helper.spec` (Copr) bauen das Paket `unibird-helper` aus dem Helferarchiv des Releases, mit fest eingetragener Summe. Sie installieren den Helfer für alle Nutzer als `/usr/lib/unibird/unibird.py` und das Native-Messaging-Manifest nach `/usr/lib/mozilla/native-messaging-hosts` (Fedora: zusätzlich `/usr/lib64/mozilla/native-messaging-hosts`, weil Thunderbird je nach Build eines der beiden nutzt). Der Zustand bleibt je Nutzer in `~/.local/state/unibird`. Ein mit `install.py` installierter Helfer hat Vorrang vor dem Paket; `uninstall.py` entfernt ihn.
+
+- AUR: `PKGBUILD` in das AUR-Repository des Pakets kopieren, `makepkg --printsrcinfo > .SRCINFO` ausführen, mit `makepkg` und `namcap` prüfen, beides committen und pushen.
+- Copr: mit `rpmbuild -bs` aus der Spec und dem Helferarchiv in `SOURCES` ein Quellpaket bauen, dann im Copr-Projekt bauen. Die Spec prüft die Summe des Archivs in `%prep`.
+
+Beide wurden in Containern gebaut und geprüft (Arch Linux mit `makepkg` und `namcap`, Fedora mit `rpmbuild` und `dnf install`); mit einem laufenden Thunderbird ist keines getestet.

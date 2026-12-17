@@ -4,7 +4,7 @@
 
 English: [README.md](README.md)
 
-[![Release](https://img.shields.io/github/v/release/mschabhuettl/unibird)](https://github.com/mschabhuettl/unibird/releases) [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE) ![Thunderbird 140 to 162](https://img.shields.io/badge/Thunderbird-140%20to%20162-0a84ff) ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
+[![Release](https://img.shields.io/github/v/release/mschabhuettl/unibird)](https://github.com/mschabhuettl/unibird/releases) [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE) ![Thunderbird 140 to 163](https://img.shields.io/badge/Thunderbird-140%20to%20163-0a84ff) ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
 **Add-on für das Studierenden-Postfach der Uni Graz**
 
@@ -18,7 +18,7 @@ UniBird schickt in Thunderbird nur die Verbindungen zum Uni-Mailserver durch das
 2. Das Helferarchiv entpacken und darin `python3 install.py` ausführen, ohne `sudo` (Linux, mit `openconnect` und `ocproxy`).
 3. In Thunderbird die `.xpi` über „Add-on aus Datei installieren“ installieren, in den UniBird-Einstellungen „Dieses Konto verwenden“ wählen und in der UniBird-Schaltfläche „Verbinden“.
 
-Voraussetzungen, Prüfsummen und Einzelheiten: [Installation](#installation).
+Spätere Versionen kommen als Add-on-Updates in Thunderbird. Voraussetzungen, Prüfsummen und Einzelheiten: [Installation](#installation).
 
 ## Was UniBird tut
 
@@ -58,9 +58,9 @@ Links: Ohne Helfer verweist das Fenster auf die Release-Seite. Rechts: die optio
 
 ## Installation
 
-Voraussetzungen: Thunderbird 140 ESR bis 162 (getestet mit 140.17.0esr und 162.0), Linux, Python 3, `openconnect` und `ocproxy`.
+Voraussetzungen: Thunderbird 140 ESR bis 163 (getestet mit 140.17.0esr, 162.0 und 163.0b4), Linux, Python 3, `openconnect` und `ocproxy`.
 
-UniBird enthält ein Experiment und gibt deshalb eine Obergrenze an (`strict_max_version` 162.*). Eine neuere Thunderbird-Version deaktiviert das Add-on still, bis eine angepasste Version erscheint; dann ist der Schutz weg. Die Abrufeinstellungen des Uni-Kontos bleiben in diesem Fall ausgeschaltet, weil UniBird sie nicht mehr zurückstellen kann. Nach Berichten zur Planung von Thunderbird sollen Experiments im monatlichen Release-Kanal voraussichtlich ab Sommer 2027 nicht mehr laufen, nur noch in ESR.
+UniBird enthält ein Experiment und gibt deshalb eine Obergrenze an (`strict_max_version` 163.*). Eine neuere Thunderbird-Version deaktiviert das Add-on still, bis eine angepasste Version erscheint; dann ist der Schutz weg. Die Abrufeinstellungen des Uni-Kontos bleiben in diesem Fall ausgeschaltet, weil UniBird sie nicht mehr zurückstellen kann. Nach Berichten zur Planung von Thunderbird sollen Experiments im monatlichen Release-Kanal voraussichtlich ab Sommer 2027 nicht mehr laufen, nur noch in ESR.
 
 - Arch Linux: `openconnect` aus den offiziellen Paketquellen, `ocproxy` aus dem AUR.
 - Fedora: `sudo dnf install openconnect ocproxy`.
@@ -72,6 +72,8 @@ Die Dateien liegen auf der Release-Seite: https://github.com/mschabhuettl/unibir
 2. In Thunderbird unter „Add-ons und Themes“ über das Zahnrad „Add-on aus Datei installieren“ die Datei `unibird-<Version>.xpi` wählen.
 3. In den UniBird-Einstellungen die angezeigte Uni-Adresse prüfen und „Dieses Konto verwenden“ wählen. Ein einzelner Treffer muss bestätigt werden, bei mehreren wählst du eines. Ohne Treffer führt „Uni-Konto einrichten“ zur Anleitung der Universität.
 4. In der UniBird-Schaltfläche „Verbinden“ wählen und auf der Universitätsseite anmelden.
+
+Ab 0.1.2 aktualisiert Thunderbird das Add-on von der Release-Seite selbst, wie andere Add-ons auch. Wer 0.1.0 oder 0.1.1 hat, installiert die neueste Version einmal von Hand wie in Schritt 2: Diese Versionen wissen nicht, woher Updates kommen. Der Helfer wird nicht mit dem Add-on aktualisiert; ändert ein Release ihn, sagen es seine Notizen, und `python3 install.py` aus dem neuen Helferarchiv ersetzt ihn.
 
 `sha256sum -c SHA256SUMS` prüft die Pakete.
 
