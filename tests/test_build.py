@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -76,6 +78,44 @@ class BuildTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 release_files.check(work, dict(manifest, version="0.0.1"), xpi, helper)
             release_files.check(work, older, xpi, helper)
+
+    def test_release_writes_only_on_the_clean_tagged_commit_and_the_build_checks_what_it_wrote(self):
+        version = json.loads((ROOT / "addon/manifest.json").read_text())["version"]
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            for name in ("addon", "helper", "scripts", "packaging"):
+                shutil.copytree(ROOT / name, work / name, ignore=shutil.ignore_patterns("__pycache__"))
+            for name in ("LICENSE", "README.md", "README.de.md", "updates.json"):
+                shutil.copy(ROOT / name, work / name)
+            (work / ".gitignore").write_text("/dist/\n__pycache__/\n")
+            env = dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.test",
+                       GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.test")
+            git = lambda *args: subprocess.run(["git", *args], cwd=work, env=env, check=True, capture_output=True)
+            build = lambda *args: subprocess.run([sys.executable, work / "scripts/build.py", *args], cwd=work, capture_output=True, text=True)
+            git("init", "-q")
+            git("add", ".")
+            git("commit", "-q", "-m", "fixture")
+            before = (work / "updates.json").read_text()
+            refused = build("--release")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(f"HEAD is not the tag v{version}", refused.stderr)
+            self.assertEqual((work / "updates.json").read_text(), before)
+            git("tag", f"v{version}")
+            (work / "README.md").write_text((work / "README.md").read_text() + "\nchanged\n")
+            refused = build("--release")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("the working tree has changes", refused.stderr)
+            git("checkout", "-q", "README.md")
+            done = build("--release")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            xpi = hashlib.sha256((work / f"dist/unibird-{version}.xpi").read_bytes()).hexdigest()
+            self.assertIn(f"sha256:{xpi}", (work / "updates.json").read_text())
+            self.assertEqual(build().returncode, 0)
+            # The build itself checks the written entry: a changed sum fails it.
+            (work / "updates.json").write_text((work / "updates.json").read_text().replace(xpi, "0" * 64))
+            failed = build()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("does not match the built package", failed.stderr)
 
     def test_every_german_document_has_an_english_one_with_as_many_headings(self):
         headings = lambda path: len(re.findall(r"^#", re.sub(r"(?ms)^```.*?^```", "", path.read_text()), re.M))

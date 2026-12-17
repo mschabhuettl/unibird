@@ -8,6 +8,7 @@ A newer one is an error. The packages do not contain these files, so setting the
 import json
 from pathlib import Path
 import re
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = "PLACEHOLDER"
@@ -51,6 +52,16 @@ def check(root, manifest, xpi_sum, helper_sum):
             raise SystemExit(f"{path.name}: names {named}, newer than {version}")
         if named == version and written not in (PLACEHOLDER, helper_sum):
             raise SystemExit(f"{path.name}: the sum for {version} does not match the built helper archive")
+
+
+def released(root, version):
+    """--release names the sums of this tree: only of the clean commit tagged as the release."""
+    git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    tag = git("describe", "--exact-match", "--tags", "HEAD")
+    if tag.returncode or tag.stdout.strip() != f"v{version}":
+        raise SystemExit(f"--release: HEAD is not the tag v{version}")
+    if git("status", "--porcelain").stdout.strip():
+        raise SystemExit("--release: the working tree has changes")
 
 
 def write(root, manifest, xpi_sum, helper_sum):

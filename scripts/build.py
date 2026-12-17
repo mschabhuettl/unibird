@@ -44,6 +44,7 @@ with helper.open("wb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=
 sums = [hashlib.sha256(path.read_bytes()).hexdigest() for path in (xpi, helper)]
 # --release, once the release holds these packages: updates.json and the packaging name them.
 if sys.argv[1:] == ["--release"]:
+    release_files.released(ROOT, version)
     release_files.write(ROOT, manifest, *sums)
 release_files.check(ROOT, manifest, *sums)
 checksums = "".join(f"{value}  {path.name}\n" for value, path in zip(sums, (xpi, helper)))
