@@ -34,6 +34,12 @@ async function render(rescan = false) {
     action.disabled = action.dataset.action === "connect" && ["account_missing", "reconfirm", "helper_missing", "disabled"].includes(view.key);
     document.getElementById("helperHint").hidden = view.key !== "helper_missing";
   }
+  const reason = document.getElementById("reason");
+  if (reason) {
+    // Held by a "No proxy for" entry: that is the cause, and connecting changes nothing.
+    reason.textContent = view.bypass ? browser.i18n.getMessage("bypassed_help", [view.bypass]) : t("blocked");
+    document.getElementById("connect").hidden = Boolean(view.bypass);
+  }
   const select = document.getElementById("accounts");
   if (select && (rescan || !select.dataset.loaded)) {
     select.dataset.loaded = "yes";

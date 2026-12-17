@@ -143,8 +143,10 @@ async function disconnect() {
   connectedSince = null;
   // Shown at once; a stop that fails or another attempt writes its own state later.
   state = { key: "disconnected", checked: Date.now(), expires: null, error: null };
-  await intent(false);
-  await browser.unibird.setPort(0);
+  // Shown as an error if either fails; the stop is sent all the same.
+  let failed = false;
+  await intent(false).catch(() => { failed = true; });
+  await browser.unibird.setPort(0).catch(() => { failed = true; });
   if (loginWindow !== null) await browser.windows.remove(loginWindow).catch(() => {});
   let stopped;
   try {
@@ -155,7 +157,8 @@ async function disconnect() {
   }
   // A later attempt has its own state.
   if (version !== generation) return;
-  state = { key: stopped ? "disconnected" : "error", checked: Date.now(), expires: null, error: stopped ? null : "stop_error" };
+  state = { key: stopped && !failed ? "disconnected" : "error", checked: Date.now(), expires: null,
+    error: !stopped ? "stop_error" : failed ? "setup_error" : null };
 }
 
 async function sessionEnded() {
@@ -428,36 +431,40 @@ async function signIn(version, existing) {
 // The compose window waits for the send check: reads of the Experiment that do not answer within
 // this time hold the mail. They normally take milliseconds; the helper's own limit is 12 s.
 const SEND_CHECK = 5000;
-async function sendReads() {
+// Whether this message may go out; a check past the time limit changes nothing any more.
+async function sendAllowed(details, late) {
   // Read afresh: the mapping, which the filter uses, names the account, and the "No proxy for"
   // list may have changed before its notification arrived.
   const inspected = await browser.unibird.inspect();
+  if (late()) return false;
   applyBypass(inspected.bypass);
-  return { inspected, candidates: await browser.unibird.candidates() };
+  const candidates = await browser.unibird.candidates();
+  const chosen = inspected.mapping?.accountId ? candidates.find(item => item.id === inspected.mapping.accountId) : null;
+  // Switched off by the user: sent as Thunderbird does.
+  if (chosen && inspected.mapping.enabled === false) return true;
+  // Before an account is confirmed, or once the confirmed one is gone, the filter blocks every
+  // candidate; a "No proxy for" entry overrides it, so their university mail is held while the
+  // warning stands.
+  const holding = chosen ? [chosen] : inspected.bypass ? candidates : [];
+  // Only identities sending through an outgoing server on the university list use the tunnel.
+  if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return true;
+  await refresh();
+  return state.key === "connected" && !bypass;
 }
 browser.compose.onBeforeSend.addListener(async (tab, details) => {
-  let timer;
+  let timer, expired = false;
   try {
-    const { inspected, candidates } = await Promise.race([sendReads(),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("send_check_timeout")), SEND_CHECK); })]);
+    const allowed = await Promise.race([sendAllowed(details, () => expired), new Promise((_, reject) => {
+      timer = setTimeout(() => { expired = true; reject(new Error("send_check_timeout")); }, SEND_CHECK);
+    })]);
     clearTimeout(timer);
-    const chosen = inspected.mapping?.accountId ? candidates.find(item => item.id === inspected.mapping.accountId) : null;
-    // Switched off by the user: sent as Thunderbird does.
-    if (chosen && inspected.mapping.enabled === false) return {};
-    // Before an account is confirmed, or once the confirmed one is gone, the filter blocks every
-    // candidate; a "No proxy for" entry overrides it, so their university mail is held while the
-    // warning stands.
-    const holding = chosen ? [chosen] : inspected.bypass ? candidates : [];
-    // Only identities sending through an outgoing server on the university list use the tunnel.
-    if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return {};
-    await refresh();
-    if (state.key === "connected" && !bypass) return {};
+    if (allowed) return {};
   } catch (_) {
-    // A read that failed or did not answer leaves open whose mail this is: held, whatever the identity.
+    // A check that failed or did not answer leaves open whose mail this is: held, whatever the identity.
     clearTimeout(timer);
   }
   try {
-    await browser.windows.create({ url: "blocked.html", type: "popup", width: 440, height: 240 });
+    await browser.windows.create({ url: "blocked.html", type: "popup", width: 440, height: 360 });
   } catch (_) { /* A failed notice must still cancel the send. */ }
   return { cancel: true };
 });

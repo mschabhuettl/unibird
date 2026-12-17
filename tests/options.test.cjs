@@ -507,3 +507,15 @@ test("the popup offers disconnecting whenever the own tunnel runs, whatever the 
     assert.deepEqual([ids.primary.dataset.action, ids.primary.disabled], [action, disabled], `${key}, running ${running}`);
   }
 });
+test("the notice of a held message names a proxy exception as the cause and then offers no connecting", async () => {
+  for (const bypass of [null, "mail.test"]) {
+    const reason = { textContent: "" }, connect = { hidden: false };
+    const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ({ reason, connect })[id] || null };
+    const browser = { i18n: { getMessage: (key, values) => (values ? `${key}:${values.join()}` : key) },
+      runtime: { sendMessage: async () => ({ candidates: [], bypass, key: "connected" }), onMessage: { addListener() {} } } };
+    const context = vm.createContext({ browser, document, URL, URLSearchParams, Number, String, JSON, setInterval, console });
+    vm.runInContext(fs.readFileSync("addon/ui.js", "utf8"), context, { filename: "addon/ui.js" });
+    await settle();
+    assert.deepEqual([reason.textContent, connect.hidden], bypass ? ["bypassed_help:mail.test", true] : ["blocked", false]);
+  }
+});

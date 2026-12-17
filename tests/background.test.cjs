@@ -1255,3 +1255,36 @@ test("a status answer taken while an earlier stop hangs does not end the wish of
   await settle();
   assert.ok(!f.counters.saved.slice(saved).some(values => values.wantConnection === false), "an answer taken while the stop hangs ended the wish");
 });
+test("a disconnect whose saving or port reset fails shows an error, and the stop is still sent", async () => {
+  for (const fault of ["save", "port"]) {
+    const f = fixture();
+    await tick();
+    f.requestConnection();
+    f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+    await f.listeners.message({ action: "refresh" });
+    if (fault === "save") f.hooks.refuseSet = true;
+    else f.browser.unibird.setPort = async () => { throw new Error("unavailable"); };
+    f.setStatus({ running: false, missing: [] });
+    await f.listeners.message({ action: "disconnect" }).catch(() => {});
+    assert.equal((await f.listeners.message({ action: "view" })).key, "error", `${fault}: not shown as an error`);
+    assert.ok(f.counters.messages.some(message => message.action === "stop"), `${fault}: no stop sent`);
+  }
+});
+test("the time limit before sending covers the state check too, and a late inspection changes no warning", { timeout: 30000 }, async () => {
+  const f = fixture();
+  await tick();
+  // The state check never ends: the message is held within the limit.
+  f.browser.runtime.sendNativeMessage = () => new Promise(() => {});
+  const started = Date.now();
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true);
+  assert.ok(Date.now() - started < 7000, `held only after ${Date.now() - started} ms`);
+  // An inspection that answers after the limit leaves the warning as it was.
+  const g = fixture();
+  await tick();
+  let answer;
+  g.browser.unibird.inspect = () => new Promise(resolve => { answer = resolve; });
+  assert.equal((await g.listeners.send({}, { identityId: "uni" })).cancel, true);
+  answer({ mapping: { accountId: "account1", enabled: true }, valid: true, bypass: "mail.test" });
+  await settle();
+  assert.equal((await g.listeners.message({ action: "view" })).bypass ?? null, null, "a late inspection set the warning");
+});
