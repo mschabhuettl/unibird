@@ -12,6 +12,10 @@ UniBird has no telemetry, no analytics services and loads no scripts at runtime.
 
 None of this leaves the profile.
 
+## Updates
+
+Thunderbird asks for updates about once a day: it loads the update list `updates.json` from raw.githubusercontent.com and, when there is a new version, downloads it from the GitHub release. GitHub sees your IP address and Thunderbird's user agent; the request carries no data of the add-on or your accounts. In "Add-ons and Themes", the details of UniBird, "Allow automatic updates" set to "Off" keeps Thunderbird from installing updates by itself; it then only shows them, and the check itself goes on.
+
 ## Sign-in
 
 By default you sign in yourself on the university's pages. UniBird reads neither password nor one-time code in doing so. After sign-in it reads the gateway's token cookie, exchanges it for a session token and deletes the cookie again. The university's pages can set their own cookies; the university decides about that.

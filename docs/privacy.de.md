@@ -12,6 +12,10 @@ UniBird hat keine Telemetrie, keine Analysedienste und lädt keine Skripte nach.
 
 Nichts davon verlässt das Profil.
 
+## Updates
+
+Thunderbird fragt etwa einmal am Tag nach Updates: Es lädt die Update-Liste `updates.json` von raw.githubusercontent.com und, wenn es eine neue Version gibt, diese aus dem GitHub-Release. GitHub sieht deine IP-Adresse und die Kennung von Thunderbird; die Anfrage enthält keine Daten des Add-ons oder deiner Konten. In „Add-ons und Themes“ hält in den Details von UniBird die Einstellung für automatische Updates auf „Aus“ Thunderbird davon ab, Updates selbst zu installieren; es zeigt sie dann nur an, und die Prüfung selbst läuft weiter.
+
 ## Anmeldung
 
 Standardmäßig meldest du dich auf den Seiten der Universität selbst an. UniBird liest dabei weder Kennwort noch Einmalcode. Nach der Anmeldung liest es das Token-Cookie des Gateways, tauscht es gegen ein Sitzungstoken und löscht das Cookie wieder. Die Seiten der Universität können eigene Cookies setzen; darüber entscheidet die Universität.

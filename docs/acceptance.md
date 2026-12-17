@@ -51,7 +51,7 @@ This acceptance is done by a person with their own authorized university account
 
 ## Add-on lifecycle
 
-- [ ] Disable, enable, update and remove during a session: observe open and new connections. Expected: disabled or removed means direct (documented limit), enabled or updated means through the tunnel again.
+- [ ] Disable, enable, update and remove during a session: observe open and new connections. Expected: disabled or removed means direct (documented limit), enabled means through the tunnel again; an update waits for the next start, the running version stays in place until then, and after the restart everything goes through the tunnel.
 
 ## Automatic sign-in (checked only when it is turned on)
 
