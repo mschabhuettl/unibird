@@ -1297,3 +1297,30 @@ test("an available update waits for the next start: the listener is registered a
   await f.listeners.update({ version: "9.9.9" });
   assert.equal(reloaded, false);
 });
+test("a check before sending that answers after the limit changes neither state nor port", { timeout: 40000 }, async () => {
+  for (const slow of ["candidates", "status"]) {
+    const f = fixture();
+    await tick();
+    f.requestConnection();
+    f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+    const before = await f.listeners.message({ action: "view" });
+    await settle();
+    const ports = f.counters.ports.length;
+    let answer = null;
+    if (slow === "candidates") {
+      const candidates = f.browser.unibird.candidates;
+      f.browser.unibird.candidates = () => (answer ? candidates() : new Promise(resolve => { answer = () => candidates().then(resolve); }));
+    } else {
+      const send = f.browser.runtime.sendNativeMessage;
+      f.browser.runtime.sendNativeMessage = (name, message) => (message.action === "status" && !answer ?
+        new Promise(resolve => { answer = () => send(name, message).then(resolve); }) : send(name, message));
+    }
+    assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true, `${slow}: not held`);
+    assert.ok(answer, `${slow}: never asked`);
+    answer();
+    await settle();
+    const after = await f.listeners.message({ action: "view" });
+    assert.equal(after.key, before.key, `${slow}: a late answer changed the state`);
+    assert.deepEqual(f.counters.ports.slice(ports), [], `${slow}: a late answer set the port`);
+  }
+});

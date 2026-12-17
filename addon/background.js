@@ -193,12 +193,15 @@ async function helperStatus() {
   return { ...response, accepted };
 }
 
-async function refreshOnce() {
+// late: for a check started before sending, true once its time limit has passed; what it learns
+// after that changes nothing.
+async function refreshOnce(late = () => false) {
   if (connecting) return state;
   const version = generation;
   state.checked = Date.now();
   const candidate = await account();
   const inspected = await browser.unibird.inspect();
+  if (late()) return state;
   applyBypass(inspected.bypass);
   if (!candidate || !inspected.valid) {
     await browser.unibird.setPort(0);
@@ -212,6 +215,7 @@ async function refreshOnce() {
       if (!stopPending) answered = (await helperStatus()).accepted && version === generation && !connecting;
       if (stopPending || (ownTunnel && !wantConnection)) await stopTunnel();
     } catch (_) { /* Shown once the account can be used again. */ }
+    if (late()) return state;
     // The helper reports no tunnel of this profile: the wish ends, so it is not started every 10 s.
     if (wantConnection && answered && !ownTunnel) await intent(false);
     // An account that gained a mail server is there, but blocked until it is confirmed again.
@@ -227,7 +231,7 @@ async function refreshOnce() {
       if (!await stopTunnel()) { state.key = "error"; state.error = "stop_error"; return state; }
     }
     const response = await helperStatus();
-    if (version !== generation) return state;
+    if (version !== generation || late()) return state;
     if (response.foreign) {
       await browser.unibird.setPort(0);
       state = inUse();
@@ -268,6 +272,7 @@ async function refreshOnce() {
     } else {
       const fresh = state.key === "connected" && probed.port === response.port && Date.now() - probed.at < PROBE_INTERVAL;
       const reachable = fresh || await probeRoute(response.port);
+      if (late()) return state;
       if (version !== generation) { await browser.unibird.setPort(0); return state; }
       if (reachable) markConnected();
       state = { key: reachable ? "connected" : "error", checked: Date.now(), expires: reachable ? response.expires : null,
@@ -275,7 +280,7 @@ async function refreshOnce() {
     }
   } catch (error) {
     // An answer from before a disconnect or another attempt says nothing about now.
-    if (version !== generation) return state;
+    if (version !== generation || late()) return state;
     await browser.unibird.setPort(0);
     const transient = error.message === "status_error" || (wantConnection && error.message !== "helper_missing");
     state.key = transient || error.message === "unsafe_directory" ? "error" : "helper_missing";
@@ -302,8 +307,9 @@ async function bypassed() {
   return { ...state, bypass };
 }
 browser.unibird.onBypassChanged.addListener(() => { bypassed().catch(() => {}); });
-function refresh() {
-  if (!refreshTask) refreshTask = refreshOnce().then(bypassed).finally(() => { refreshTask = null; });
+// A check already running is shared, also by the check before sending, and runs to its end.
+function refresh(late) {
+  if (!refreshTask) refreshTask = refreshOnce(late).then(result => (late?.() ? result : bypassed())).finally(() => { refreshTask = null; });
   return refreshTask;
 }
 
@@ -439,6 +445,7 @@ async function sendAllowed(details, late) {
   if (late()) return false;
   applyBypass(inspected.bypass);
   const candidates = await browser.unibird.candidates();
+  if (late()) return false;
   const chosen = inspected.mapping?.accountId ? candidates.find(item => item.id === inspected.mapping.accountId) : null;
   // Switched off by the user: sent as Thunderbird does.
   if (chosen && inspected.mapping.enabled === false) return true;
@@ -448,8 +455,8 @@ async function sendAllowed(details, late) {
   const holding = chosen ? [chosen] : inspected.bypass ? candidates : [];
   // Only identities sending through an outgoing server on the university list use the tunnel.
   if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return true;
-  await refresh();
-  return state.key === "connected" && !bypass;
+  await refresh(late);
+  return !late() && state.key === "connected" && !bypass;
 }
 // Thunderbird installs an update it finds at once, also mid-session, and between the old version's
 // end and the new one's start no filter stands. A listener makes it wait for the next start, where
