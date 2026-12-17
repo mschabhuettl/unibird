@@ -1193,7 +1193,9 @@ test("a status answer that a connect made stale does not end the wish to connect
 });
 test("a connect clicked while an unusable account's check is still reading keeps the wish to connect", async () => {
   const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
   await settle();
+  assert.ok(!f.counters.saved.some(values => values.wantConnection === false), "the wish ended before the check");
   let release = null;
   const unusable = { mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null };
   f.browser.unibird.inspect = () => (release ? unusable : new Promise(resolve => { release = () => resolve(unusable); }));
