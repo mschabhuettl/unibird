@@ -117,6 +117,18 @@ class BuildTests(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("does not match the built package", failed.stderr)
 
+    def test_the_packages_register_the_helper_as_install_py_does(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.chmod(home, 0o700)
+            subprocess.run([sys.executable, ROOT / "helper/install.py"], env=dict(os.environ, HOME=home, LANG="C"),
+                           check=True, capture_output=True)
+            installed = json.loads((Path(home) / ".mozilla/native-messaging-hosts/at.unibird.vpn.json").read_text())
+        installed["path"] = "/usr/lib/unibird/unibird.py"
+        for name in ("packaging/arch/PKGBUILD", "packaging/fedora/unibird-helper.spec"):
+            bodies = re.findall(r"<<'JSON'\n(.*?)\nJSON\n", (ROOT / name).read_text(), re.S)
+            self.assertEqual(len(bodies), 1, name)
+            self.assertEqual(json.loads(bodies[0]), installed, name)
+
     def test_every_german_document_has_an_english_one_with_as_many_headings(self):
         headings = lambda path: len(re.findall(r"^#", re.sub(r"(?ms)^```.*?^```", "", path.read_text()), re.M))
         german = sorted(ROOT / name for name in subprocess.run(["git", "ls-files", "*.de.md"], cwd=ROOT, check=True,
