@@ -1656,6 +1656,44 @@ test("a close that fails after a check could not be queued is queued again and d
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(closed > 0, "the refused close waited for a decision");
 });
+test("a close at start that keeps failing has the first decision check first, which blocks a university endpoint no rule covers", async () => {
+  const rules = [{ host: "mail.test", port: 993, tls: true, socket: 3 }, { host: "mail.test", port: 587, tls: false, socket: 2 }];
+  let refusals = 2;
+  const f = fixture({ initial: [["extensions.unibird.mapping", JSON.stringify({ accountId: "account1", enabled: true, rules, guard: {}, servers: {}, reconfirm: false })]],
+    before: ({ incoming }) => { incoming.closeCachedConnections = () => { if (refusals > 0) { refusals--; failing(); } }; } });
+  assert.equal(refusals, 1);
+  assert.equal(await direct(f, 2700), false, "the first decision did not check before the close went through");
+  assert.equal(refusals, 0);
+});
+test("the confirmed account's server under a new name is blocked only while the mapping is on, compared in any case, and also after a check failed with none queued", async () => {
+  const renamedRoute = f => new Promise(resolve => f.filter().applyFilter({ URI: { asciiHost: "renamed.test", port: 993 } }, null, { onProxyFilterResult: resolve })).then(result => result === null);
+  // Switched off: not blocked.
+  const off = fixture();
+  await off.api.choose("account1", false);
+  off.changed("mail.server.server1.hostname");
+  off.incoming.hostName = "renamed.test";
+  assert.equal(await renamedRoute(off), true, "the server of an account switched off was blocked");
+  await new Promise(resolve => setImmediate(resolve));
+  // Its name in another case.
+  const cased = fixture();
+  await cased.api.choose("account1", true);
+  cased.changed("mail.server.server1.hostname");
+  cased.incoming.hostName = "Renamed.TEST";
+  assert.equal(await renamedRoute(cased), false, "the new name in other case went direct");
+  await new Promise(resolve => setImmediate(resolve));
+  // A check failed in the queued run and again before the decision, none queued any more.
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.changed("mail.server.server1.hostname");
+  f.incoming.hostName = "renamed.test";
+  const identities = f.account.identities;
+  let refusals = 2;
+  Object.defineProperty(f.account, "identities", { configurable: true, get() { if (refusals > 0) { refusals--; failing(); } return identities; } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(refusals, 1, "the queued check did not run");
+  assert.equal(await renamedRoute(f), false, "the renamed server went direct after a failed check");
+  assert.equal(refusals, 0);
+});
 // Across two decisions, before the queued check: one or two changes, each told of at one call and
 // held at a later one. A decision for a new endpoint that returns direct after its change was held
 // is a fault; once the queued checks ran, nothing outside the rules stays blocked. A change is an

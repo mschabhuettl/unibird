@@ -1042,7 +1042,7 @@ test("with an account to confirm again, a stop still owed is tried again and a t
     assert.deepEqual([view.key, view.stopPending, view.running], ["reconfirm", false, false]);
   }
 });
-test("a session that ends after connecting is an ended session, also when no check reached the helper before", async () => {
+test("a session that ends after connecting is an ended session, also when the only check before found no usable account", async () => {
   const f = fixture({ stored: { selected: "account1", enabled: true } });
   const inspect = f.browser.unibird.inspect;
   // The check at start finds no usable account.
@@ -1055,4 +1055,107 @@ test("a session that ends after connecting is an ended session, also when no che
   assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
   f.setStatus({ running: false, port: null, expires: null, missing: [] });
   assert.equal((await f.listeners.message({ action: "refresh" })).key, "expired", "the ended session was taken for one that ended before the start");
+});
+test("with an unusable account, a stop owed for a tunnel never seen running is tried again", async () => {
+  const f = fixture();
+  await tick();
+  // Connecting fails on the status, and so does the stop after it: owed, the tunnel never seen.
+  f.failStatus(true);
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  const view = await f.listeners.message({ action: "view" });
+  assert.deepEqual([view.stopPending, view.running], [true, false]);
+  f.failStatus(false);
+  f.setStatus({ running: false, missing: [] });
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  const stops = f.counters.messages.filter(message => message.action === "stop").length;
+  await f.listeners.message({ action: "refresh" });
+  assert.ok(f.counters.messages.filter(message => message.action === "stop").length > stops, "the owed stop was not tried again");
+  assert.equal((await f.listeners.message({ action: "view" })).stopPending, false);
+});
+test("with an unusable account, a helper that fails leaves the account's state", async () => {
+  const f = fixture();
+  await tick();
+  f.account.reconfirm = true;
+  f.browser.unibird.inspect = async () => ({ mapping: { accountId: "account1", enabled: true }, valid: false, bypass: null });
+  f.failStatus(true);
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "reconfirm");
+});
+test("a connect that meets another profile's tunnel leaves the first check: a session gone before the start is no ended session", async () => {
+  const f = fixture({ stored: { selected: "account1", enabled: true, wantConnection: true } });
+  f.setStatus({ running: true, foreign: true, missing: [] });
+  await settle();
+  await f.listeners.message({ action: "connect" });
+  await settle();
+  assert.equal((await f.listeners.message({ action: "view" })).key, "in_use");
+  f.setStatus({ running: false, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "disconnected");
+  assert.equal(f.counters.notices, 0, "a session gone before the start was announced as ended");
+});
+test("a failed stop answer of an earlier disconnect changes nothing of a later connect", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  const send = f.browser.runtime.sendNativeMessage;
+  let answer = null;
+  f.browser.runtime.sendNativeMessage = async (name, message) => (message.action === "stop" && !answer ?
+    new Promise(resolve => { answer = resolve; }) : send(name, message));
+  const disconnecting = f.listeners.message({ action: "disconnect" });
+  for (let i = 0; i < 50 && !answer; i++) await tick();
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && (await f.listeners.message({ action: "view" })).key !== "connected"; i++) await tick();
+  answer({ error: "unsafe_directory" });
+  await disconnecting;
+  const view = await f.listeners.message({ action: "view" });
+  assert.deepEqual([view.key, view.error ?? null], ["connected", null], "a stale failed stop replaced the state");
+});
+test("an earlier stop answer naming an unsafe directory leaves a later attempt's owed stop", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  const running = { running: true, port: 1080, expires: Date.now() + 100000, missing: [] };
+  f.setStatus(running);
+  await f.listeners.message({ action: "refresh" });
+  const send = f.browser.runtime.sendNativeMessage;
+  let answer = null;
+  f.browser.runtime.sendNativeMessage = async (name, message) => (message.action === "stop" && !answer ?
+    new Promise(resolve => { answer = resolve; }) : send(name, message));
+  const first = f.listeners.message({ action: "disconnect" });
+  for (let i = 0; i < 50 && !answer; i++) await tick();
+  // The second disconnect's stop fails: the tunnel still runs.
+  await f.listeners.message({ action: "disconnect" });
+  assert.equal((await f.listeners.message({ action: "view" })).stopPending, true);
+  answer({ error: "unsafe_directory" });
+  await first;
+  assert.equal((await f.listeners.message({ action: "view" })).stopPending, true, "a stale answer cleared the owed stop");
+});
+test("after a stop whose request failed, a later status marks the own tunnel again", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  const send = f.browser.runtime.sendNativeMessage;
+  let failed = false;
+  f.browser.runtime.sendNativeMessage = async (name, message) => {
+    if (message.action === "stop" && !failed) { failed = true; throw new Error("unavailable"); }
+    return send(name, message);
+  };
+  await f.listeners.message({ action: "disconnect" });
+  assert.ok(failed);
+  await f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && (await f.listeners.message({ action: "view" })).key !== "connected"; i++) await tick();
+  const view = await f.listeners.message({ action: "view" });
+  assert.deepEqual([view.key, view.running], ["connected", true], "the running tunnel was not offered for disconnecting");
+});
+test("the send hold follows the mapping, not the background's stored choice", async () => {
+  // The stored choice says switched off; the mapping is gone (removal undone), so the candidates are protected again.
+  const f = fixture({ stored: { selected: "account1", enabled: false }, hooks: { mapping: { accountId: null, enabled: true } } });
+  await tick();
+  f.hooks.bypass = "mail.test";
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true, "a protected candidate's university mail was sent on the stored choice");
 });
