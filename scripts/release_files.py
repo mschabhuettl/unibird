@@ -63,8 +63,8 @@ def released(root, version, sums):
     """--release names the sums of this tree: only those of the clean commit tagged as the release,
     built again from the tag itself, since the packages take files git does not see."""
     git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
-    tag = git("describe", "--exact-match", "--tags", "HEAD")
-    if tag.returncode or tag.stdout.strip() != f"v{version}":
+    tag, head = git("rev-parse", "-q", "--verify", f"refs/tags/v{version}^{{commit}}"), git("rev-parse", "HEAD")
+    if tag.returncode or head.returncode or tag.stdout.strip() != head.stdout.strip():
         raise SystemExit(f"--release: HEAD is not the tag v{version}")
     status = git("status", "--porcelain", "--untracked-files=all")
     if status.returncode:
@@ -74,7 +74,9 @@ def released(root, version, sums):
     with tempfile.TemporaryDirectory() as work:
         archive = subprocess.run(["git", "archive", f"v{version}"], cwd=root, capture_output=True, check=True).stdout
         tarfile.open(fileobj=io.BytesIO(archive)).extractall(work, filter="data")
-        subprocess.run([sys.executable, Path(work) / "scripts/build.py"], cwd=work, capture_output=True, check=True)
+        built = subprocess.run([sys.executable, Path(work) / "scripts/build.py"], cwd=work, capture_output=True, text=True)
+        if built.returncode:
+            raise SystemExit(f"{built.stdout}{built.stderr}--release: the tag v{version} does not build")
         tagged = [hashlib.sha256((Path(work) / "dist" / name).read_bytes()).hexdigest()
                   for name in (f"unibird-{version}.xpi", f"unibird-helper-{version}.tar.gz")]
     if tagged != list(sums):
