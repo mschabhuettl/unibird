@@ -1924,3 +1924,11 @@ test("after the new filter stands, a decision still reaching the hold keeps mapp
   assert.equal((await decide(hold, { asciiHost: "mail.test", port: 993 })).port, 43210);
   assert.equal(await decide(hold, { asciiHost: "example.org", port: 443 }), "supplied");
 });
+test("an install that did not replace the running version leaves no hold on a later disabling", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.addons().onInstalling({ id: ID });
+  f.addons().onInstalled({ id: ID });
+  f.extension.onShutdown(false);
+  assert.deepEqual([f.filter(), f.closed()], [null, true]);
+});

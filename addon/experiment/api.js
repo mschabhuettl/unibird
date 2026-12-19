@@ -605,6 +605,9 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     const id = this.extension.id;
     removal = { uninstalling: false, updating: false,
       onInstalling(addon) { if (addon.id === id) removal.updating = true; },
+      // An install that did not replace this version (a location without precedence) is over;
+      // on a real update this version has shut down before.
+      onInstalled(addon) { if (addon.id === id) removal.updating = false; },
       onUninstalling(addon) { if (addon.id === id) removal.uninstalling = true; },
       // Also a failed update ends with this.
       onOperationCancelled(addon) { if (addon.id === id) removal.uninstalling = removal.updating = false; } };
