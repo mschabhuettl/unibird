@@ -4,7 +4,7 @@
 
 - Updates come from the GitHub releases: from this version on, Thunderbird installs new versions by itself. An update Thunderbird installs by itself takes effect at the next start of Thunderbird, where the startup safeguard holds; the running version stays in place until then. "Update Now" in the Add-ons Manager, and disabling or enabling by hand, act at once and briefly open the known gap; see Limits in the README. Whoever has 0.1.0 or 0.1.1 installs 0.1.2 once by hand.
 - Thunderbird up to 163.
-- The time limit of the check before sending also covers the check of the connection state; a check that answers after the limit changes nothing.
+- A message whose check before sending does not answer within the time limit is held; what the check then learns about the tunnel is still applied, so state and proxy port stay in step. While a connect runs, messages are held.
 - When a "No proxy for" entry holds a message, the notice names the entry as the cause and no longer offers "Connect".
 - If saving or resetting the proxy port fails while disconnecting, the state shows an error instead of "Disconnected", and the next check finishes disconnecting.
 - The notice of a held message follows the proxy warning when it comes or goes.
