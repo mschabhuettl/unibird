@@ -1459,20 +1459,23 @@ test("a send while a connect runs is held, also when an older check answers that
       await tick();
       during = f.listeners.send({}, { identityId: "uni" });
       await tick();
+      // The connect's own status waits too: the older answer alone must close the port.
+      const pending = [];
+      f.browser.runtime.sendNativeMessage = (name, message) => (message.action === "status" ?
+        new Promise(resolve => pending.push(resolve)) : send(name, message));
       f.setStatus({ running: false, missing: [] });
       answer({ running: false, missing: [] });
+      await settle();
+      assert.equal(f.counters.ports.at(-1), 0, `${variant}: the port stayed set after the helper reported the tunnel gone`);
+      f.browser.runtime.sendNativeMessage = send;
+      pending.forEach(resolve => resolve({ running: false, missing: [] }));
     } else {
       f.listeners.message({ action: "connect" });
       for (let i = 0; i < 50 && !answer; i++) await tick();
       during = f.listeners.send({}, { identityId: "uni" });
     }
     assert.equal((await during).cancel, true, `${variant}: a send went out while a connect ran`);
-    if (variant === "older check") {
-      await settle();
-      assert.equal(f.counters.ports.at(-1), 0, `${variant}: the port stayed set after the helper reported the tunnel gone`);
-    } else {
-      answer({ running: false, missing: [] });
-    }
+    if (variant !== "older check") answer({ running: false, missing: [] });
     await settle();
     await f.listeners.message({ action: "disconnect" });
   }
