@@ -1325,8 +1325,7 @@ test("a check before sending that answers after the limit: a late list starts no
       assert.deepEqual(f.counters.ports.slice(ports), [], `${slow}: a late answer set the port`);
     } else {
       // The check of the tunnel runs to its end: what it finds is applied, port and state together.
-      const port = f.counters.ports.at(-1);
-      assert.ok((after.key === "connected" && port === 1080) || (after.key !== "connected" && port === 0), `${slow}: state ${after.key}, port ${port}`);
+      assert.deepEqual([after.key, f.counters.ports.at(-1)], ["connected", 1080], `${slow}: a late answer that the tunnel runs was not applied`);
     }
   }
 });
@@ -1387,6 +1386,7 @@ test("a check shared by two sends applies what the helper reports, also after th
     const port = f.counters.ports.at(-1);
     if (running) {
       assert.deepEqual([view.key, port], ["connected", 1080], "a running tunnel: state and port");
+      assert.equal(result.cancel, undefined, "a running tunnel: the second send was held");
     } else {
       assert.equal(result.cancel, true, "the second send went out on a tunnel the helper reports gone");
       assert.equal(view.key, "expired", "the reported end of the tunnel was not applied");
