@@ -141,7 +141,7 @@ class Suite:
         api = inject(api, "  const observer = { observe: () => release(false) };", f"  const observer = {{ observe: () => {released('announced', 'release(false)')} }};")
         api = inject(api, "  const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };",
                      f"  const listener = {{ onUninstalling(addon) {{ if (addon.id === id) {released('removed')} }}, onDisabling(addon) {{ if (addon.id === id) {released('removed')} }} }};")
-        api = inject(api, "        if (held && Cu.now() >= deadline) release();", f"        if (held && Cu.now() >= deadline) {released('limit')}")
+        api = inject(api, "        if (held && now() >= deadline) release();", f"        if (held && Cu.now() >= deadline) {released('limit')}")
         api = inject(api, "  timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);",
                      f"  timer.initWithCallback({{ notify: () => {released('limit')} }}, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);")
         if fixture.get("holdThrows"):

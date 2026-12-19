@@ -404,8 +404,10 @@ const HOLD_LIMIT = 120000;
 function hold(id, rules, socket, port) {
   const service = pps, io = Services.io, observers = Services.obs, manager = AddonManager;
   const resolves = Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST;
-  // A monotonic clock: a time jump must not end the hold early.
-  const deadline = Cu.now() + HOLD_LIMIT;
+  // A monotonic clock, so a time jump does not end the hold early: ChromeUtils.now() from
+  // Thunderbird 141 on, Cu.now() before.
+  const now = typeof ChromeUtils.now === "function" ? () => ChromeUtils.now() : () => Cu.now();
+  const deadline = now() + HOLD_LIMIT;
   const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
   let held = true;
   // Ended because the new filter stands: a decision that still reaches this filter, from a chain
@@ -430,7 +432,7 @@ function hold(id, rules, socket, port) {
     applyFilter(channel, supplied, callback) {
       let result = supplied;
       try {
-        if (held && Cu.now() >= deadline) release();
+        if (held && now() >= deadline) release();
         if (!open) {
           const uri = channel.URI;
           const host = uri.asciiHost.toLowerCase();
