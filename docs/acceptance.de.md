@@ -51,7 +51,7 @@ Diese Abnahme macht eine Person mit eigenem, berechtigtem Uni-Konto. Die automat
 
 ## Add-on-Lebenszyklus
 
-- [ ] Deaktivieren, Aktivieren, Aktualisieren und Entfernen während einer Sitzung: offene und neue Verbindungen beobachten. Erwartet: deaktiviert oder entfernt heißt direkt (dokumentierte Grenze), aktiviert wieder durch den Tunnel; ein Update wartet auf den nächsten Start, bis dahin bleibt die laufende Version, und nach dem Neustart geht alles durch den Tunnel.
+- [ ] Deaktivieren, Aktivieren, Aktualisieren und Entfernen während einer Sitzung: offene und neue Verbindungen beobachten. Erwartet: deaktiviert oder entfernt heißt direkt (dokumentierte Grenze), aktiviert wieder durch den Tunnel; ein Update, das Thunderbird selbst installiert, wartet auf den nächsten Start, bis dahin bleibt die laufende Version, und nach dem Neustart geht alles durch den Tunnel; sofortiges Aktualisieren spielt es gleich ein, und was in diesem Moment geschieht, kann direkt gehen (dokumentierte Grenze).
 
 ## Automatische Anmeldung (nur wenn eingeschaltet geprüft)
 

@@ -14,7 +14,7 @@ None of this leaves the profile.
 
 ## Updates
 
-Thunderbird asks for updates about once a day: it loads the update list `updates.json` from raw.githubusercontent.com and, when there is a new version, downloads it from the GitHub release. GitHub sees your IP address and Thunderbird's user agent; the request carries no data of the add-on or your accounts. In "Add-ons and Themes", the details of UniBird, "Allow automatic updates" set to "Off" keeps Thunderbird from installing updates by itself; it then only shows them, and the check itself goes on.
+Thunderbird asks for updates about once a day: it loads the update list `updates.json` from raw.githubusercontent.com and, when there is a new version, downloads it from the GitHub release. GitHub sees your IP address and Thunderbird's user agent; the request carries no data of the add-on or your accounts. In "Add-ons and Themes", the details of UniBird, "Allow automatic updates" set to "Off" keeps Thunderbird from installing updates by itself; it then only shows them, and the check itself goes on. Installing a shown update by hand acts at once; see Limits in the README for the gap this opens.
 
 ## Sign-in
 
