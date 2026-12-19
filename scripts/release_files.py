@@ -5,10 +5,15 @@ A file naming the version being built must name the sums of the packages just bu
 packaging, a placeholder until the release exists. An older version is the published one and stays.
 A newer one is an error. The packages do not contain these files, so setting them changes no sum.
 """
+import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
+import tarfile
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = "PLACEHOLDER"
@@ -54,14 +59,26 @@ def check(root, manifest, xpi_sum, helper_sum):
             raise SystemExit(f"{path.name}: the sum for {version} does not match the built helper archive")
 
 
-def released(root, version):
-    """--release names the sums of this tree: only of the clean commit tagged as the release."""
+def released(root, version, sums):
+    """--release names the sums of this tree: only those of the clean commit tagged as the release,
+    built again from the tag itself, since the packages take files git does not see."""
     git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
     tag = git("describe", "--exact-match", "--tags", "HEAD")
     if tag.returncode or tag.stdout.strip() != f"v{version}":
         raise SystemExit(f"--release: HEAD is not the tag v{version}")
-    if git("status", "--porcelain").stdout.strip():
+    status = git("status", "--porcelain", "--untracked-files=all")
+    if status.returncode:
+        raise SystemExit("--release: git status failed")
+    if status.stdout.strip():
         raise SystemExit("--release: the working tree has changes")
+    with tempfile.TemporaryDirectory() as work:
+        archive = subprocess.run(["git", "archive", f"v{version}"], cwd=root, capture_output=True, check=True).stdout
+        tarfile.open(fileobj=io.BytesIO(archive)).extractall(work, filter="data")
+        subprocess.run([sys.executable, Path(work) / "scripts/build.py"], cwd=work, capture_output=True, check=True)
+        tagged = [hashlib.sha256((Path(work) / "dist" / name).read_bytes()).hexdigest()
+                  for name in (f"unibird-{version}.xpi", f"unibird-helper-{version}.tar.gz")]
+    if tagged != list(sums):
+        raise SystemExit(f"--release: the packages differ from those of the tag v{version}")
 
 
 def write(root, manifest, xpi_sum, helper_sum):
