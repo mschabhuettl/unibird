@@ -32,7 +32,7 @@ async testLifecycle() {
   }
   // What the new version's start does in the test: its Experiment starts 8 s late, or never
   // within the run; its start-up hook does what a user does meanwhile.
-  Services.prefs.setIntPref("unibird.fixture.delay", ["failed", "uninstall"].includes(scenario) ? 600000 : 8000);
+  Services.prefs.setIntPref("unibird.fixture.delay", ["failed", "uninstall", "disable"].includes(scenario) ? 600000 : 8000);
   Services.prefs.setStringPref("unibird.fixture.gap", scenario);
   setTimeout(() => {
     emit("updateNow");

@@ -137,12 +137,12 @@ class Suite:
         # The hold an updated version leaves behind: when it stands and why it ends.
         api = inject(api, "  service.registerChannelFilter(holdFilter, 0xffffffff);\n",
                      '  service.registerChannelFilter(holdFilter, 0xffffffff);\n  dump("UNIBIRD_HOLD_SET " + Date.now() / 1000 + "\\n");\n')
-        released = lambda reason: f'{{ if (held) dump("UNIBIRD_HOLD_RELEASED " + Date.now() / 1000 + " {reason}\\n"); release(); }}'
-        api = inject(api, "  const observer = { observe: release };", f"  const observer = {{ observe: () => {released('announced')} }};")
+        released = lambda reason, call="release()": f'{{ if (held) dump("UNIBIRD_HOLD_RELEASED " + Date.now() / 1000 + " {reason}\\n"); {call}; }}'
+        api = inject(api, "  const observer = { observe: () => release(false) };", f"  const observer = {{ observe: () => {released('announced', 'release(false)')} }};")
         api = inject(api, "  const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };",
                      f"  const listener = {{ onUninstalling(addon) {{ if (addon.id === id) {released('removed')} }}, onDisabling(addon) {{ if (addon.id === id) {released('removed')} }} }};")
-        api = inject(api, "        if (held && Date.now() >= deadline) release();", f"        if (held && Date.now() >= deadline) {released('limit')}")
-        api = inject(api, "  timer.initWithCallback({ notify: release }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);",
+        api = inject(api, "        if (held && Cu.now() >= deadline) release();", f"        if (held && Cu.now() >= deadline) {released('limit')}")
+        api = inject(api, "  timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);",
                      f"  timer.initWithCallback({{ notify: () => {released('limit')} }}, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);")
         if fixture.get("holdThrows"):
             api = inject(api, "          const endpoint = uri.port === -1 ? io.getProtocolHandler", '          throw new Error("forced_fixture");\n          const endpoint = uri.port === -1 ? io.getProtocolHandler')
@@ -803,7 +803,7 @@ class Suite:
             assert reason == "removed" and abs(released - phases["uninstalled"]["at"]) < 1, f"{label}: the hold must end with the removal: {reason}, {released}, {phases.get('uninstalled')}"
             direct = [e for e in after if e["peer"] == "127.0.0.1"]
             assert direct, f"{label}: mail must go direct after the removal: {after}"
-            outcome = f"removed while held: the hold ended with the removal ({released - update_now:.1f} s after Update Now), then the folder access went direct"
+            outcome = f"{'removed' if scenario == 'uninstall' else 'disabled'} while held: the hold ended with it ({released - update_now:.1f} s after Update Now), then the folder access went direct"
         print(f"PASS {label}: Update Now applied the update at once; while the hold stood a folder access and a message"
               + (" (and again shortly before the limit)" if scenario == "failed" else "") + " reached nothing, the message failed;"
               + (" a failure inside the hold kept it closed;" if scenario == "exception" else "") + f" {outcome}", flush=True)
@@ -1130,7 +1130,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
+         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):

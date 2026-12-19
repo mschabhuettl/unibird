@@ -404,20 +404,25 @@ const HOLD_LIMIT = 120000;
 function hold(id, rules, socket, port) {
   const service = pps, io = Services.io, observers = Services.obs, manager = AddonManager;
   const resolves = Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST;
-  const deadline = Date.now() + HOLD_LIMIT;
+  // A monotonic clock: a time jump must not end the hold early.
+  const deadline = Cu.now() + HOLD_LIMIT;
   const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
   let held = true;
+  // Ended because the new filter stands: a decision that still reaches this filter, from a chain
+  // begun before, keeps mapped endpoints closed; only the limit or a removal lets them through.
+  let open = false;
   const blocked = () => service.newProxyInfo("socks", "127.0.0.1", port, "", "", resolves, 0, null);
   const fallback = blocked();
-  const release = () => {
+  const release = (passing = true) => {
     if (!held) return;
     held = false;
+    open = passing;
     for (const step of [() => service.unregisterChannelFilter(holdFilter), () => socket.close(), () => timer.cancel(),
       () => observers.removeObserver(observer, FILTER_TOPIC), () => manager.removeAddonListener(listener)]) {
       try { step(); } catch (_) { /* Released as far as it goes. */ }
     }
   };
-  const observer = { observe: release };
+  const observer = { observe: () => release(false) };
   // Removed or switched off meanwhile: without the add-on, mail goes direct.
   const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };
   const holdFilter = {
@@ -425,8 +430,8 @@ function hold(id, rules, socket, port) {
     applyFilter(channel, supplied, callback) {
       let result = supplied;
       try {
-        if (held && Date.now() >= deadline) release();
-        if (held) {
+        if (held && Cu.now() >= deadline) release();
+        if (!open) {
           const uri = channel.URI;
           const host = uri.asciiHost.toLowerCase();
           const endpoint = uri.port === -1 ? io.getProtocolHandler(uri.scheme).defaultPort : uri.port;
@@ -437,7 +442,7 @@ function hold(id, rules, socket, port) {
         try {
           let host = null;
           try { host = channel.URI.asciiHost.toLowerCase(); } catch (_unknown) { /* Unknown host. */ }
-          if (held && (host === null || rules.some(([ruleHost]) => ruleHost === host))) result = fallback;
+          if (!open && (host === null || rules.some(([ruleHost]) => ruleHost === host))) result = fallback;
         } catch (_failed) {
           result = fallback;
         }
@@ -448,7 +453,7 @@ function hold(id, rules, socket, port) {
   service.registerChannelFilter(holdFilter, 0xffffffff);
   observers.addObserver(observer, FILTER_TOPIC);
   manager.addAddonListener(listener);
-  timer.initWithCallback({ notify: release }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);
+  timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);
 }
 
 function register() {
@@ -598,6 +603,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     const id = this.extension.id;
     removal = { uninstalling: false, updating: false,
       onInstalling(addon) { if (addon.id === id) removal.updating = true; },
+      // An install that did not replace this version (a location without precedence) is over.
+      onInstalled(addon) { if (addon.id === id) removal.updating = false; },
       onUninstalling(addon) { if (addon.id === id) removal.uninstalling = true; },
       // Also a failed update ends with this.
       onOperationCancelled(addon) { if (addon.id === id) removal.uninstalling = removal.updating = false; } };
@@ -619,7 +626,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     // An update, also "Update Now": the old filter's place is held until the new one stands.
     // Not when Thunderbird quits, nor on disabling or removal, where mail goes direct.
     let held = false;
-    if (!isAppShutdown && removal.updating && !removal.uninstalling && mapping?.enabled && deadSocket) {
+    if (!isAppShutdown && removal?.updating && !removal.uninstalling && mapping?.enabled && deadSocket) {
       try {
         hold(this.extension.id, mapping.rules.map(rule => [rule.host, rule.port]), deadSocket, deadPort);
         held = true;

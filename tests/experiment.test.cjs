@@ -16,6 +16,8 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   // Every add-on listener; addonListener is the add-on's own, added first.
   const addonListeners = new Set();
   const observers = new Map();
+  // The monotonic clock of Cu.now().
+  const clock = { now: 1000 };
   const accepted = [];
   const pendingProbes = [];
   // reads: how often the accounts are listed, as a check does; hook runs on each.
@@ -61,7 +63,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
       name.includes("scriptableinputstream") ? { createInstance: () => ({ init(stream) { this.stream = stream; },
         read(count) { const part = this.stream.data.slice(0, count); this.stream.data = this.stream.data.slice(count); return part; } }) } :
       { createInstance: () => ({ init() {}, port: 43210, asyncListen(value) { listener = value; }, close() { closed = true; listener = null; } }) } }),
-    Ci: ci, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 },
+    Ci: ci, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 }, Cu: { now: () => clock.now },
   });
   // The fixture's university mail server stands in for the real one.
   const university = fs.readFileSync("addon/university.js", "utf8").replace('"email.uni-graz.at"', '"mail.test"');
@@ -77,7 +79,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
     watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, addonEvent: (name, addon) => [...addonListeners].forEach(value => value[name]?.(addon)), addonCount: () => addonListeners.size,
-    timer: () => timer, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
+    timer: () => timer, clock, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -1905,4 +1907,28 @@ test("no hold when Thunderbird quits, on disabling, on removal, or while switche
   for (const [name, f] of Object.entries({ quit, disabled, removed, off })) {
     assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null], name);
   }
+});
+test("a hold ends at its deadline on the next decision, also without the timer", async () => {
+  const f = await updated();
+  const hold = f.filter();
+  f.clock.now += 119999;
+  assert.equal((await decide(hold, { asciiHost: "mail.test", port: 993 })).port, 43210);
+  f.clock.now += 1;
+  assert.equal(await decide(hold, { asciiHost: "mail.test", port: 993 }), "supplied");
+  assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null]);
+});
+test("after the new filter stands, a decision still reaching the hold keeps mapped endpoints closed", async () => {
+  const f = await updated();
+  const hold = f.filter();
+  f.services.obs.notifyObservers(null, "unibird-filter-registered");
+  assert.equal((await decide(hold, { asciiHost: "mail.test", port: 993 })).port, 43210);
+  assert.equal(await decide(hold, { asciiHost: "example.org", port: 443 }), "supplied");
+});
+test("an install that did not replace the running version leaves no hold on a later disabling", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.addons().onInstalling({ id: ID });
+  f.addons().onInstalled({ id: ID });
+  f.extension.onShutdown(false);
+  assert.deepEqual([f.filter(), f.closed()], [null, true]);
 });

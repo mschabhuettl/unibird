@@ -31,10 +31,11 @@ function holdGap(scenario, limit) {
     at(limit / 1000 + 12, async () => quit());
   } else if (scenario === "off") {
     at(12, async () => quit());
-  } else if (scenario === "uninstall") {
+  } else if (scenario === "uninstall" || scenario === "disable") {
     at(4, async () => {
       const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
-      await (await AddonManager.getAddonByID("unibird@mschabhuettl.github.io")).uninstall();
+      const addon = await AddonManager.getAddonByID("unibird@mschabhuettl.github.io");
+      await (scenario === "uninstall" ? addon.uninstall() : addon.disable());
       emit("uninstalled");
     });
     at(7, () => access("afterRemoval"));
