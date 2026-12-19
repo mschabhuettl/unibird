@@ -144,6 +144,8 @@ class Suite:
         api = inject(api, "        if (held && now() >= deadline) release();", f"        if (held && now() >= deadline) {released('deadline')}")
         api = inject(api, "  timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);",
                      f"  timer.initWithCallback({{ notify: () => {released('limit')} }}, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);")
+        api = inject(api, "      steps.push(() => socket.close(), () => timer.cancel());",
+                     '      steps.push(() => socket.close(), () => timer.cancel(), () => dump("UNIBIRD_HOLD_CLOSED " + Date.now() / 1000 + "\\n"));')
         # The hold's error path: it keeps mapped endpoints closed too, so only this tells it ran.
         api = inject(api, "        // As the add-on's own filter: a mapped or unreadable host stays blocked.\n",
                      '        // As the add-on\'s own filter: a mapped or unreadable host stays blocked.\n        dump("UNIBIRD_HOLD_ERROR " + Date.now() / 1000 + "\\n");\n')
@@ -758,8 +760,19 @@ class Suite:
         (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
         Path(self.config["end_session"]).unlink(missing_ok=True)
         since = self.mark()
+        probes = []
+
+        def probe():
+            # When the hold closes its dead port, the old version's port (the first one bound) refuses.
+            port = int(re.search(r"UNIBIRD_DEAD (\d+)", (folder / "thunderbird.log").read_text()).group(1))
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=2).close()
+                probes.append((port, "accepted"))
+            except ConnectionRefusedError:
+                probes.append((port, "refused"))
         try:
-            output = self.launch(binary, profile, folder / "thunderbird.log", env, limit / 1000 + 180, done=())
+            output = self.launch(binary, profile, folder / "thunderbird.log", env, limit / 1000 + 180, done=(),
+                                 triggers=[("UNIBIRD_HOLD_CLOSED", probe)])
         finally:
             server.shutdown()
         subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
@@ -796,7 +809,12 @@ class Suite:
                 f"{label}: the hold must end when the new version's filter stands: {reason}, {released}, {registered}"
             assert phases.get("updated", {}).get("build") == f"{current}.1", f"{label}: the new version did not run: {phases.get('updated')}"
             assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: connections after the hold: {after}"
-            outcome = f"held {released - update_now:.1f} s until the new version's filter stood, then {len(after)} connections, all through the proxy"
+            # After the announcement the dead port stays bound until the limit; the timer then closes it.
+            closed = self.times(output, "UNIBIRD_HOLD_CLOSED")
+            assert len(closed) == 1 and closed[0] - held[0] >= limit / 1000 - 0.1 and [p for _, p in probes] == ["refused"], \
+                f"{label}: the timer must close the dead port at the limit: {closed}, set {held[0]}, probes {probes}"
+            outcome = (f"held {released - update_now:.1f} s until the new version's filter stood, then {len(after)} connections, all through the proxy; "
+                       f"the dead port {probes[0][0]} closed by the timer {closed[0] - held[0]:.1f} s after the hold was set, then refused")
         elif scenario == "failed":
             # Ended by the timer, or by the deadline check of the first decision after the limit if the
             # timer comes later: never before the limit, and by the access after it.
