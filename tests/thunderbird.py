@@ -768,6 +768,9 @@ class Suite:
         # The second start: the new version's Experiment starts 8 s late; until its filter stands
         # Thunderbird fetches nothing by itself, and from then on until connected all goes through the proxy.
         registered = min(t for t in self.times(second, "UNIBIRD_REGISTERED"))
+        started_late = [line for line in second.splitlines() if line.startswith("UNIBIRD_START ")]
+        assert started_late and started_late[0].endswith("delay=8000") and registered - float(started_late[0].split()[1]) >= 7.5, \
+            f"{label}: the new version's filter was not registered late at the second start: {started_late}, {registered}"
         early = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and restarted <= e["time"] < registered]
         assert not early, f"{label}: Thunderbird connected before the new version's filter stood: {early}"
         started = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and restarted <= e["time"] < phases["updated"]]
