@@ -12,14 +12,17 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   const foreignAccount = { key: "account2", incomingServer: foreignServer, identities: [{ key: "id2", email: "test@edu.uni-graz.at" }] };
   // late: the university account is set up only after the add-on started.
   const accounts = late ? [foreignAccount] : [account, foreignAccount];
-  let registered, closed = false, position, listener = null, addonListener = null, serverListener = null;
+  let registered, closed = false, position, listener = null, addonListener = null, serverListener = null, timer = null;
+  // Every add-on listener; addonListener is the add-on's own, added first.
+  const addonListeners = new Set();
+  const observers = new Map();
   const accepted = [];
   const pendingProbes = [];
   // reads: how often the accounts are listed, as a check does; hook runs on each.
   const reads = { count: 0, hook: null, dispatched: 0 };
   const transports = [];
   const pps = { newProxyInfo: (type, host, port, user, pass, flags, timeout, failover) => ({ type, host, port, flags, failover }),
-    registerChannelFilter: (filter, priority) => { registered = filter; position = priority; }, unregisterChannelFilter: () => { registered = null; } };
+    registerChannelFilter: (filter, priority) => { registered = filter; position = priority; }, unregisterChannelFilter: filter => { if (registered === filter) registered = null; } };
   let observer, proxyObserver = null;
   const notified = [];
   // The main mail window, as Services.wm finds it.
@@ -30,7 +33,8 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   const services = { logins: {
     searchLoginsAsync: async query => logins.filter(login => login.origin === query.origin && login.httpRealm === query.httpRealm),
     removeLoginAsync: async login => { logins.splice(logins.indexOf(login), 1); },
-  }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => notified.push(topic) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
+  }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => { notified.push(topic); for (const value of [...(observers.get(topic) || [])]) value.observe(null, topic, null); },
+    addObserver: (value, topic) => observers.set(topic, new Set([...(observers.get(topic) || []), value])), removeObserver: (value, topic) => observers.get(topic)?.delete(value) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
     addObserver: (prefix, value) => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = value; else observer = value; },
     removeObserver: prefix => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = null; else observer = null; },
     getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
@@ -38,9 +42,9 @@ function fixture({ initial = [], late = false, before = null } = {}) {
     prefHasUserValue: key => prefs.has(key), getBoolPref: key => prefs.get(key),
     setBoolPref: (key, value) => prefs.set(key, value), clearUserPref: key => prefs.delete(key),
   }, scriptloader: { loadSubScript: (path, scope) => vm.runInNewContext(fs.readFileSync(`addon/${path}`, "utf8"), scope) } };
-  const ci = { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 }, nsIMsgWindow: {} };
+  const ci = { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 }, nsIMsgWindow: {}, nsITimer: { TYPE_ONE_SHOT: 0 } };
   const context = vm.createContext({ Services: services,
-    ChromeUtils: { importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener = value; }, removeAddonListener: () => { addonListener = null; } } } :
+    ChromeUtils: { importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener ??= value; addonListeners.add(value); }, removeAddonListener: value => { addonListeners.delete(value); if (value === addonListener) addonListener = null; } } } :
       path.includes("ExtensionCommon") ? { ExtensionCommon: { ExtensionAPI: class {}, EventManager: class {
         constructor({ register }) { this.register = register; }
         api() { return { addListener: listener => { this.unregister = this.register({ async: (...args) => listener(...args) }); }, removeListener: () => this.unregister?.() }; }
@@ -53,7 +57,8 @@ function fixture({ initial = [], late = false, before = null } = {}) {
         createTransport: types => { transports.push([...types]); return { close() {}, openInputStream: () => { const input = { data: "", ended: false, QueryInterface() { return this; }, close() {},
           available() { if (input.ended && !input.data) throw new Error("NS_BASE_STREAM_CLOSED"); return input.data.length; },
           asyncWait(callback) { pendingProbes.push((data = "* OK IMAP ready\r\n") => { if (data === null) input.ended = true; else input.data += data; callback.onInputStreamReady(input); }); } }; return input; } }; }
-      }) } : name.includes("scriptableinputstream") ? { createInstance: () => ({ init(stream) { this.stream = stream; },
+      }) } : name.includes("timer") ? { createInstance: () => ({ initWithCallback(callback, ms) { timer = { callback, ms }; }, cancel() { timer = null; } }) } :
+      name.includes("scriptableinputstream") ? { createInstance: () => ({ init(stream) { this.stream = stream; },
         read(count) { const part = this.stream.data.slice(0, count); this.stream.data = this.stream.data.slice(count); return part; } }) } :
       { createInstance: () => ({ init() {}, port: 43210, asyncListen(value) { listener = value; }, close() { closed = true; listener = null; } }) } }),
     Ci: ci, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 },
@@ -71,7 +76,8 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   // A connection to the dead port: the listener must take it and close it at once.
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
-    watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, notified, logins, account, accounts, windows, ci, services };
+    watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, addonEvent: (name, addon) => [...addonListeners].forEach(value => value[name]?.(addon)), addonCount: () => addonListeners.size,
+    timer: () => timer, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -249,10 +255,10 @@ test("an update keeps the startup guard and the mapping for the new version and 
   f.extension.onShutdown(false);
   assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false, "the guard stays on until the new version runs");
   assert.ok(f.prefs.has("extensions.unibird.mapping"));
-  assert.deepEqual(f.notified, ["startupcache-invalidate"]);
+  assert.deepEqual(f.notified, ["unibird-filter-registered", "startupcache-invalidate"]);
   const quit = fixture();
   quit.extension.onShutdown(true);
-  assert.deepEqual(quit.notified, []);
+  assert.deepEqual(quit.notified, ["unibird-filter-registered"]);
 });
 test("only accounts on a university mail server are candidates, protected before confirmation or choosable", async () => {
   const f = fixture();
@@ -1833,4 +1839,70 @@ test("a change of the \"No proxy for\" list closes only servers on the mapping's
   f.prefs.set("network.proxy.no_proxies_on", "mail.test");
   f.proxyListChanged();
   assert.equal(foreign, 0);
+});
+
+const ID = "unibird@mschabhuettl.github.io";
+const decide = (filter, uri) => new Promise(resolve => filter.applyFilter({ URI: uri }, "supplied", { onProxyFilterResult: resolve }));
+const updated = async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.addons().onInstalling({ id: ID });
+  f.extension.onShutdown(false);
+  return f;
+};
+test("an update leaves a hold on the mapped endpoints until the new version announces its filter", async () => {
+  const f = await updated();
+  const hold = f.filter();
+  assert.ok(hold, "no hold after an update");
+  assert.equal(f.closed(), false, "the dead port is kept for the hold");
+  assert.deepEqual(await decide(hold, { asciiHost: "mail.test", port: 993 }), { type: "socks", host: "127.0.0.1", port: 43210, flags: 1, failover: null });
+  assert.equal(await decide(hold, { asciiHost: "example.org", port: 443 }), "supplied");
+  assert.equal(f.timer().ms, 120000);
+  // The new version registers its filter.
+  f.services.obs.notifyObservers(null, "unibird-filter-registered");
+  assert.equal(f.filter(), null, "the hold stays after the new filter stands");
+  assert.deepEqual([f.closed(), f.timer(), f.observing("unibird-filter-registered"), f.addonCount()], [true, null, 0, 0], "the hold left something behind");
+  // Ended once only.
+  f.services.obs.notifyObservers(null, "unibird-filter-registered");
+});
+test("a hold ends at its limit, and with a removal or disabling meanwhile", async () => {
+  const limit = await updated();
+  limit.timer().callback.notify();
+  assert.deepEqual([limit.filter(), limit.closed(), limit.addonCount()], [null, true, 0], "limit");
+  for (const event of ["onUninstalling", "onDisabling"]) {
+    const f = await updated();
+    f.addonEvent(event, { id: "other@example.org" });
+    assert.ok(f.filter(), `${event} of another add-on ended the hold`);
+    f.addonEvent(event, { id: ID });
+    assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null], event);
+  }
+});
+test("a failure inside the hold keeps mapped and unknown hosts closed and passes others", async () => {
+  const f = await updated();
+  const hold = f.filter();
+  const throwing = host => ({ asciiHost: host, get port() { throw new Error("broken"); } });
+  assert.equal((await decide(hold, throwing("mail.test"))).port, 43210);
+  assert.equal((await decide(hold, { get asciiHost() { throw new Error("no host"); } })).port, 43210);
+  assert.equal(await decide(hold, throwing("example.org")), "supplied");
+});
+test("no hold when Thunderbird quits, on disabling, on removal, or while switched off for the account", async () => {
+  const quit = fixture();
+  await quit.api.choose("account1", true);
+  quit.addons().onInstalling({ id: ID });
+  quit.extension.onShutdown(true);
+  const disabled = fixture();
+  await disabled.api.choose("account1", true);
+  disabled.extension.onShutdown(false);
+  const removed = fixture();
+  await removed.api.choose("account1", true);
+  removed.addons().onInstalling({ id: ID });
+  removed.addons().onUninstalling({ id: ID });
+  removed.extension.onShutdown(false);
+  const off = fixture();
+  await off.api.choose("account1", false);
+  off.addons().onInstalling({ id: ID });
+  off.extension.onShutdown(false);
+  for (const [name, f] of Object.entries({ quit, disabled, removed, off })) {
+    assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null], name);
+  }
 });
