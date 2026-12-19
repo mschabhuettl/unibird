@@ -141,7 +141,7 @@ class Suite:
         api = inject(api, "  const observer = { observe: () => release(false) };", f"  const observer = {{ observe: () => {released('announced', 'release(false)')} }};")
         api = inject(api, "  const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };",
                      f"  const listener = {{ onUninstalling(addon) {{ if (addon.id === id) {released('removed')} }}, onDisabling(addon) {{ if (addon.id === id) {released('removed')} }} }};")
-        api = inject(api, "        if (held && now() >= deadline) release();", f"        if (held && Cu.now() >= deadline) {released('limit')}")
+        api = inject(api, "        if (held && now() >= deadline) release();", f"        if (held && now() >= deadline) {released('deadline')}")
         api = inject(api, "  timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);",
                      f"  timer.initWithCallback({{ notify: () => {released('limit')} }}, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);")
         if fixture.get("holdThrows"):
@@ -795,7 +795,10 @@ class Suite:
             assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: connections after the hold: {after}"
             outcome = f"held {released - update_now:.1f} s until the new version's filter stood, then {len(after)} connections, all through the proxy"
         elif scenario == "failed":
-            assert reason == "limit" and abs(released - update_now - limit / 1000) < 3, f"{label}: the hold must end at its limit: {reason}, {released - update_now:.1f} s"
+            # Never before the limit; Thunderbird 140's timers at times ran up to 2.7 % late on the test machine
+            # (its own setTimeout as well), which keeps the hold closed a little longer.
+            stood = released - held[0]
+            assert reason == "limit" and limit / 1000 - 0.1 <= stood <= limit / 1000 * 1.04 + 1, f"{label}: the hold must end at its limit: {reason}, {stood:.1f} s"
             direct = [e for e in after if e["peer"] == "127.0.0.1"]
             assert direct and phases["afterLimit"]["at"] >= released, f"{label}: mail must go again after the limit: {after}"
             outcome = f"new version never started: held {released - update_now:.1f} s (limit {limit / 1000:.0f} s), then the folder access went direct as without the add-on"
