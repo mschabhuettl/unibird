@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-%global sha256 PLACEHOLDER
+%global sha256 3dffb4ec156a46b158bb65fbfe2b069f4f65f3ade3f4680e0348a49810c7da05
 
 Name:           unibird-helper
 Version:        0.1.2

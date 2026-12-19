@@ -9,7 +9,7 @@ url="https://github.com/mschabhuettl/unibird"
 license=('MPL-2.0')
 depends=('python' 'openconnect' 'ocproxy')
 source=("https://github.com/mschabhuettl/unibird/releases/download/v$pkgver/unibird-helper-$pkgver.tar.gz")
-sha256sums=('PLACEHOLDER')
+sha256sums=('3dffb4ec156a46b158bb65fbfe2b069f4f65f3ade3f4680e0348a49810c7da05')
 
 package() {
   cd "unibird-helper-$pkgver"
