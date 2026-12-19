@@ -180,8 +180,6 @@ class Suite:
         if mode == "hold":
             extra += (TESTS / "hold-api.js").read_text()
             api = (TESTS / "hold-gap.js").read_text() + api
-            # A new version whose Experiment never starts in the run also never ran its start.
-            api = inject(api, "  onShutdown(isAppShutdown) {\n", "  onShutdown(isAppShutdown) {\n    if (!removal) return;\n")
         if mode in ("lifecycle", "hold"):
             if mode == "lifecycle":
                 extra += (TESTS / "lifecycle-api.js").read_text()

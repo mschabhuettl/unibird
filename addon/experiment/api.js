@@ -400,13 +400,14 @@ const FILTER_TOPIC = "unibird-filter-registered";
 // second of the old one's end.
 const HOLD_LIMIT = 120000;
 
-// Built from plain data and services only: the Experiment it comes from is unloaded meanwhile.
+// The Experiment it comes from is unloaded meanwhile: the services, the clock and the topic are
+// taken here, once, and the filter uses only these and plain data.
 function hold(id, rules, socket, port) {
-  const service = pps, io = Services.io, observers = Services.obs, manager = AddonManager;
+  const service = pps, io = Services.io, observers = Services.obs, manager = AddonManager, topic = FILTER_TOPIC;
   const resolves = Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST;
   // A monotonic clock, so a time jump does not end the hold early: ChromeUtils.now() in
   // Thunderbird 153 and later, Cu.now() in 140; the wall clock if neither exists.
-  const now = typeof ChromeUtils.now === "function" ? () => ChromeUtils.now() : typeof Cu.now === "function" ? () => Cu.now() : () => Date.now();
+  const now = typeof ChromeUtils.now === "function" ? ChromeUtils.now.bind(ChromeUtils) : typeof Cu.now === "function" ? Cu.now.bind(Cu) : Date.now.bind(Date);
   const deadline = now() + HOLD_LIMIT;
   const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
   let held = true;
@@ -418,7 +419,7 @@ function hold(id, rules, socket, port) {
   // Ended by the announcement, the dead port stays bound until the limit, for decisions of a chain
   // begun before; ended otherwise, it is closed at once.
   const release = (passing = true) => {
-    const steps = held ? [() => service.unregisterChannelFilter(holdFilter), () => observers.removeObserver(observer, FILTER_TOPIC),
+    const steps = held ? [() => service.unregisterChannelFilter(holdFilter), () => observers.removeObserver(observer, topic),
       () => manager.removeAddonListener(listener)] : [];
     held = false;
     if (passing) {
@@ -457,7 +458,7 @@ function hold(id, rules, socket, port) {
       callback.onProxyFilterResult(result);
     },
   };
-  observers.addObserver(observer, FILTER_TOPIC);
+  observers.addObserver(observer, topic);
   manager.addAddonListener(listener);
   timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);
   // Last, so a failure before leaves no filter behind.
@@ -660,11 +661,12 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     deadSocket = null;
     // On an update the guard stays on, so Thunderbird does not fetch mail directly in the
     // gap before the new version has registered its filter; the new version keeps it.
-    if (!isAppShutdown && !removal.updating) restore();
+    if (!isAppShutdown && !removal?.updating) restore();
     // Experiment scripts are cached; a new version must not run the old code.
     if (!isAppShutdown) Services.obs.notifyObservers(null, "startupcache-invalidate");
-    AddonManager.removeAddonListener(removal);
-    if (removal.uninstalling) {
+    // A start that failed early left no listener.
+    if (removal) AddonManager.removeAddonListener(removal);
+    if (removal?.uninstalling) {
       Services.prefs.clearUserPref(PREF);
       Services.prefs.savePrefFile(null);
       // The secrets of the automatic sign-in go with the add-on.

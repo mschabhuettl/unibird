@@ -72,7 +72,7 @@ def released(root, version, sums):
     if status.stdout.strip():
         raise SystemExit("--release: the working tree has changes")
     with tempfile.TemporaryDirectory() as work:
-        archive = subprocess.run(["git", "archive", f"v{version}"], cwd=root, capture_output=True, check=True).stdout
+        archive = subprocess.run(["git", "archive", f"refs/tags/v{version}"], cwd=root, capture_output=True, check=True).stdout
         tarfile.open(fileobj=io.BytesIO(archive)).extractall(work, filter="data")
         built = subprocess.run([sys.executable, Path(work) / "scripts/build.py"], cwd=work, capture_output=True, text=True)
         if built.returncode:

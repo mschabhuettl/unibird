@@ -84,7 +84,7 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
     watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, addonEvent: (name, addon) => [...addonListeners].forEach(value => value[name]?.(addon)), addonCount: () => addonListeners.size,
-    timer: () => timer, clock, messages, order, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
+    run: code => vm.runInContext(code, context), timer: () => timer, clock, messages, order, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -1885,6 +1885,14 @@ test("a hold blocks exactly the mapped host and port, case-blind and with the sc
   assert.equal(await decide(hold, { asciiHost: "mail.test", port: 2525 }), "supplied", "another port of the mapped host was blocked");
   // Without a port in the address, the scheme's default (993 in the fixture) counts.
   assert.equal((await decide(hold, { asciiHost: "mail.test", port: -1, scheme: "imap" })).port, 43210, "the default port passed");
+});
+test("a shutdown after a start that failed before its add-on listener does not throw", async () => {
+  for (const isAppShutdown of [true, false]) {
+    const f = fixture();
+    f.run("removal = null");
+    assert.doesNotThrow(() => f.extension.onShutdown(isAppShutdown), String(isAppShutdown));
+    assert.deepEqual([f.filter(), f.closed()], [null, true]);
+  }
 });
 test("a version announces its filter only once it is registered", async () => {
   const f = fixture();
