@@ -404,9 +404,9 @@ const HOLD_LIMIT = 120000;
 function hold(id, rules, socket, port) {
   const service = pps, io = Services.io, observers = Services.obs, manager = AddonManager;
   const resolves = Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST;
-  // A monotonic clock, so a time jump does not end the hold early: ChromeUtils.now() from
-  // Thunderbird 141 on, Cu.now() before.
-  const now = typeof ChromeUtils.now === "function" ? () => ChromeUtils.now() : () => Cu.now();
+  // A monotonic clock, so a time jump does not end the hold early: ChromeUtils.now() in
+  // Thunderbird 153 and later, Cu.now() in 140; the wall clock if neither exists.
+  const now = typeof ChromeUtils.now === "function" ? () => ChromeUtils.now() : typeof Cu.now === "function" ? () => Cu.now() : () => Date.now();
   const deadline = now() + HOLD_LIMIT;
   const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
   let held = true;
@@ -415,12 +415,17 @@ function hold(id, rules, socket, port) {
   let open = false;
   const blocked = () => service.newProxyInfo("socks", "127.0.0.1", port, "", "", resolves, 0, null);
   const fallback = blocked();
+  // Ended by the announcement, the dead port stays bound until the limit, for decisions of a chain
+  // begun before; ended otherwise, it is closed at once.
   const release = (passing = true) => {
-    if (!held) return;
+    const steps = held ? [() => service.unregisterChannelFilter(holdFilter), () => observers.removeObserver(observer, FILTER_TOPIC),
+      () => manager.removeAddonListener(listener)] : [];
     held = false;
-    open = passing;
-    for (const step of [() => service.unregisterChannelFilter(holdFilter), () => socket.close(), () => timer.cancel(),
-      () => observers.removeObserver(observer, FILTER_TOPIC), () => manager.removeAddonListener(listener)]) {
+    if (passing) {
+      open = true;
+      steps.push(() => socket.close(), () => timer.cancel());
+    }
+    for (const step of steps) {
       try { step(); } catch (_) { /* Released as far as it goes. */ }
     }
   };
@@ -452,10 +457,11 @@ function hold(id, rules, socket, port) {
       callback.onProxyFilterResult(result);
     },
   };
-  service.registerChannelFilter(holdFilter, 0xffffffff);
   observers.addObserver(observer, FILTER_TOPIC);
   manager.addAddonListener(listener);
   timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);
+  // Last, so a failure before leaves no filter behind.
+  service.registerChannelFilter(holdFilter, 0xffffffff);
 }
 
 function register() {
@@ -603,14 +609,19 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     Services.prefs.addObserver("mail.", preferenceObserver);
     MailServices.accounts.addIncomingServerListener(serverListener);
     const id = this.extension.id;
-    removal = { uninstalling: false, updating: false,
-      onInstalling(addon) { if (addon.id === id) removal.updating = true; },
+    // Installs of this add-on still running: one that ends does not clear another.
+    removal = { uninstalling: false, updating: 0,
+      onInstalling(addon) { if (addon.id === id) removal.updating++; },
       // An install that did not replace this version (a location without precedence) is over;
       // on a real update this version has shut down before.
-      onInstalled(addon) { if (addon.id === id) removal.updating = false; },
+      onInstalled(addon) { if (addon.id === id) removal.updating = Math.max(0, removal.updating - 1); },
       onUninstalling(addon) { if (addon.id === id) removal.uninstalling = true; },
       // Also a failed update ends with this.
-      onOperationCancelled(addon) { if (addon.id === id) removal.uninstalling = removal.updating = false; } };
+      onOperationCancelled(addon) {
+        if (addon.id !== id) return;
+        removal.uninstalling = false;
+        removal.updating = Math.max(0, removal.updating - 1);
+      } };
     AddonManager.addAddonListener(removal);
     if (mapping?.enabled) {
       validateMapping();
@@ -633,7 +644,10 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       try {
         hold(this.extension.id, mapping.rules.map(rule => [rule.host, rule.port]), deadSocket, deadPort);
         held = true;
-      } catch (_) { /* Then as without the hold. */ }
+      } catch (error) {
+        // Then as without the hold; the error console tells why.
+        try { Services.console.logStringMessage(`UniBird: the update hold could not be set: ${error}`); } catch (_) { /* Nothing more to do. */ }
+      }
     }
     pending = false;
     queued = false;

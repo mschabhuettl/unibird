@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-function fixture({ initial = [], late = false, before = null } = {}) {
+function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = {}) {
   const prefs = new Map([["mail.server.server1.login_at_startup", true], ["mail.server.server2.login_at_startup", true], ...initial]);
   const incoming = { key: "server1", type: "imap", hostName: "mail.test", username: "fixture", prettyName: "Uni", port: 993, socketType: 3, closeCachedConnections() {}, performBiff() {} };
   const account = { key: "account1", incomingServer: incoming, identities: [{ key: "id1", email: "test@edu.uni-graz.at" }] };
@@ -16,8 +16,9 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   // Every add-on listener; addonListener is the add-on's own, added first.
   const addonListeners = new Set();
   const observers = new Map();
-  // The monotonic clock of Cu.now().
+  // The monotonic clock: Cu.now() as in 140, ChromeUtils.now() as in 153 and later, or none.
   const clock = { now: 1000 };
+  const messages = [];
   const accepted = [];
   const pendingProbes = [];
   // reads: how often the accounts are listed, as a check does; hook runs on each.
@@ -32,7 +33,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   // The password store with one entry per secret of the automatic sign-in.
   const logins = [{ origin: "chrome://unibird", httpRealm: "UniBird totp" }, { origin: "chrome://unibird", httpRealm: "UniBird twofa" },
     { origin: "imap://mail.test", httpRealm: "imap://mail.test" }];
-  const services = { logins: {
+  const services = { console: { logStringMessage: message => messages.push(message) }, logins: {
     searchLoginsAsync: async query => logins.filter(login => login.origin === query.origin && login.httpRealm === query.httpRealm),
     removeLoginAsync: async login => { logins.splice(logins.indexOf(login), 1); },
   }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => { notified.push(topic); for (const value of [...(observers.get(topic) || [])]) value.observe(null, topic, null); },
@@ -46,7 +47,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   }, scriptloader: { loadSubScript: (path, scope) => vm.runInNewContext(fs.readFileSync(`addon/${path}`, "utf8"), scope) } };
   const ci = { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 }, nsIMsgWindow: {}, nsITimer: { TYPE_ONE_SHOT: 0 } };
   const context = vm.createContext({ Services: services,
-    ChromeUtils: { importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener ??= value; addonListeners.add(value); }, removeAddonListener: value => { addonListeners.delete(value); if (value === addonListener) addonListener = null; } } } :
+    ChromeUtils: { ...(clocks === "ChromeUtils" ? { now: () => clock.now } : {}), importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener ??= value; addonListeners.add(value); }, removeAddonListener: value => { addonListeners.delete(value); if (value === addonListener) addonListener = null; } } } :
       path.includes("ExtensionCommon") ? { ExtensionCommon: { ExtensionAPI: class {}, EventManager: class {
         constructor({ register }) { this.register = register; }
         api() { return { addListener: listener => { this.unregister = this.register({ async: (...args) => listener(...args) }); }, removeListener: () => this.unregister?.() }; }
@@ -63,7 +64,9 @@ function fixture({ initial = [], late = false, before = null } = {}) {
       name.includes("scriptableinputstream") ? { createInstance: () => ({ init(stream) { this.stream = stream; },
         read(count) { const part = this.stream.data.slice(0, count); this.stream.data = this.stream.data.slice(count); return part; } }) } :
       { createInstance: () => ({ init() {}, port: 43210, asyncListen(value) { listener = value; }, close() { closed = true; listener = null; } }) } }),
-    Ci: ci, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 }, Cu: { now: () => clock.now },
+    Ci: ci, Cr: { NS_OK: 0, NS_ERROR_NO_INTERFACE: 0x80004002 }, Cu: clocks === "Cu" ? { now: () => clock.now } : {},
+    // Without a monotonic clock, the wall clock stands in.
+    ...(clocks === "none" ? { Date: class extends Date { static now() { return clock.now; } } } : {}),
   });
   // The fixture's university mail server stands in for the real one.
   const university = fs.readFileSync("addon/university.js", "utf8").replace('"email.uni-graz.at"', '"mail.test"');
@@ -79,7 +82,7 @@ function fixture({ initial = [], late = false, before = null } = {}) {
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
     watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, addonEvent: (name, addon) => [...addonListeners].forEach(value => value[name]?.(addon)), addonCount: () => addonListeners.size,
-    timer: () => timer, clock, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
+    timer: () => timer, clock, messages, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -1845,8 +1848,8 @@ test("a change of the \"No proxy for\" list closes only servers on the mapping's
 
 const ID = "unibird@mschabhuettl.github.io";
 const decide = (filter, uri) => new Promise(resolve => filter.applyFilter({ URI: uri }, "supplied", { onProxyFilterResult: resolve }));
-const updated = async () => {
-  const f = fixture();
+const updated = async options => {
+  const f = fixture(options);
   await f.api.choose("account1", true);
   f.addons().onInstalling({ id: ID });
   f.extension.onShutdown(false);
@@ -1863,9 +1866,14 @@ test("an update leaves a hold on the mapped endpoints until the new version anno
   // The new version registers its filter.
   f.services.obs.notifyObservers(null, "unibird-filter-registered");
   assert.equal(f.filter(), null, "the hold stays after the new filter stands");
-  assert.deepEqual([f.closed(), f.timer(), f.observing("unibird-filter-registered"), f.addonCount()], [true, null, 0, 0], "the hold left something behind");
+  assert.deepEqual([f.observing("unibird-filter-registered"), f.addonCount()], [0, 0], "the hold left something behind");
+  // The dead port stays bound until the limit, for decisions of a chain begun before.
+  assert.equal(f.closed(), false, "the dead port was released with the announcement");
   // Ended once only.
   f.services.obs.notifyObservers(null, "unibird-filter-registered");
+  assert.equal(f.closed(), false);
+  f.timer().callback.notify();
+  assert.deepEqual([f.closed(), f.timer()], [true, null], "the dead port outlived the limit");
 });
 test("a hold ends at its limit, and with a removal or disabling meanwhile", async () => {
   const limit = await updated();
@@ -1916,6 +1924,35 @@ test("a hold ends at its deadline on the next decision, also without the timer",
   f.clock.now += 1;
   assert.equal(await decide(hold, { asciiHost: "mail.test", port: 993 }), "supplied");
   assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null]);
+});
+test("a hold keeps its deadline with ChromeUtils.now() alone, and on the wall clock without either", async () => {
+  for (const clocks of ["ChromeUtils", "none"]) {
+    const f = await updated({ clocks });
+    const hold = f.filter();
+    assert.ok(hold, `${clocks}: no hold`);
+    f.clock.now += 119999;
+    assert.equal((await decide(hold, { asciiHost: "mail.test", port: 993 })).port, 43210, clocks);
+    f.clock.now += 1;
+    assert.equal(await decide(hold, { asciiHost: "mail.test", port: 993 }), "supplied", clocks);
+  }
+});
+test("a failure while setting up the hold leaves no filter behind and is logged", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.addons().onInstalling({ id: ID });
+  f.services.obs.addObserver = () => { throw new Error("forced"); };
+  f.extension.onShutdown(false);
+  assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null]);
+  assert.match(f.messages.join("\n"), /update hold could not be set: Error: forced/);
+});
+test("overlapping installs: one that ends without replacing does not clear the other's update", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  f.addons().onInstalling({ id: ID });
+  f.addons().onInstalling({ id: ID });
+  f.addons().onInstalled({ id: ID });
+  f.extension.onShutdown(false);
+  assert.ok(f.filter(), "the update left no hold");
 });
 test("after the new filter stands, a decision still reaching the hold keeps mapped endpoints closed", async () => {
   const f = await updated();
