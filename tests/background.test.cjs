@@ -1480,6 +1480,30 @@ test("a send while a connect runs is held, also when an older check answers that
     await f.listeners.message({ action: "disconnect" });
   }
 });
+test("a send whose check met a connect that then returned early is held", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  const answer = valid => ({ mapping: { accountId: "account1", enabled: true }, valid, bypass: null });
+  const waiting = [];
+  let calls = 0;
+  // 1: the connect's own inspection; 3: the inspection after the send's check.
+  f.browser.unibird.inspect = () => (++calls === 1 || calls === 3 ? new Promise(resolve => waiting.push(resolve)) : Promise.resolve(answer(true)));
+  f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 20 && waiting.length < 1; i++) await tick();
+  const send = f.listeners.send({}, { identityId: "uni" });
+  for (let i = 0; i < 20 && waiting.length < 2; i++) await tick();
+  assert.equal(waiting.length, 2, "the send's check did not wait");
+  // The account has to be confirmed again: the connect returns without touching the state.
+  waiting[0](answer(false));
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(f.run("connecting"), false);
+  assert.equal(f.run("state.key"), "connected");
+  waiting[1](answer(true));
+  assert.equal((await send).cancel, true, "a send went out on the state from before the connect");
+});
 test("a disconnect owed to storage still stops the tunnel and is made up whatever the check meets", async () => {
   const f = fixture();
   await tick();

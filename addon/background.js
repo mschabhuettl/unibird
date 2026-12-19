@@ -7,6 +7,8 @@ let wantConnection = false;
 let stopPending = false;
 let loginWindow = null;
 let connecting = false;
+// The last check met a running connect and returned without checking: its state is not current.
+let unchecked = false;
 let connectTask = null;
 let loginAbort = null;
 let generation = 0;
@@ -206,6 +208,7 @@ async function refreshOnce() {
   // A disconnect whose save failed is saved again, whatever the check meets after, so a restart
   // does not take the tunnel back.
   if (owedSave && !wantConnection) await intent(false).catch(() => {});
+  unchecked = connecting;
   if (connecting) return state;
   const version = generation;
   state.checked = Date.now();
@@ -475,8 +478,9 @@ async function sendAllowed(details, late) {
   // Only identities sending through an outgoing server on the university list use the tunnel.
   if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return true;
   await refresh();
-  // While a connect runs, the state is not checked: held, the next send is decided anew.
-  return !late() && !connecting && state.key === "connected" && !bypass;
+  // While a connect runs, or when the check met one, the state is not checked: held, the next
+  // send is decided anew.
+  return !late() && !connecting && !unchecked && state.key === "connected" && !bypass;
 }
 // Thunderbird installs an update it finds at once, also mid-session, and between the old version's
 // end and the new one's start no filter stands. A listener makes an update Thunderbird installs by
