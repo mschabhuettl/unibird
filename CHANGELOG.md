@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.1.3
+
 ## 0.1.2
 
 - Updates come from the GitHub releases: from this version on, Thunderbird installs new versions by itself. An update Thunderbird installs by itself takes effect at the next start of Thunderbird, where the startup safeguard holds; the running version stays in place until then. "Update Now" in the Add-ons Manager applies an update at once; the old version then keeps the endpoints UniBird protects closed until the new version's protection stands, at most about 120 seconds. Disabling or enabling by hand still act at once and open the known gap; see Limits in the README. Whoever has 0.1.0 or 0.1.1 installs 0.1.2 once by hand; this install takes effect at once and without the hold, so close the university folders and empty the outbox first.
