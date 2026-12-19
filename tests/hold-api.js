@@ -10,8 +10,10 @@ async testLifecycle() {
   const emit = (phase, extra = {}) => dump("UNIBIRD_TEST " + JSON.stringify({ phase, at: Date.now() / 1000, ...extra }) + "\n");
   const stage = Services.prefs.getIntPref("unibird.fixture.stage", 0);
   if (stage > 0) {
-    // The new version runs and is connected: done.
-    setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 3000);
+    // The new version runs and is connected: done, after the old hold's limit where its timer
+    // closes the dead port the announcement left bound.
+    const handedOver = ["now", "exception"].includes(Services.prefs.getStringPref("unibird.fixture.scenario", ""));
+    setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), handedOver ? HOLD_LIMIT + 5000 : 3000);
     return;
   }
   // The new version's start reports itself as "updated".
