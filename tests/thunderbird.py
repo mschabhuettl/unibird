@@ -144,6 +144,9 @@ class Suite:
         api = inject(api, "        if (held && now() >= deadline) release();", f"        if (held && now() >= deadline) {released('deadline')}")
         api = inject(api, "  timer.initWithCallback({ notify: () => release() }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);",
                      f"  timer.initWithCallback({{ notify: () => {released('limit')} }}, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);")
+        # The hold's error path: it keeps mapped endpoints closed too, so only this tells it ran.
+        api = inject(api, "        // As the add-on's own filter: a mapped or unreadable host stays blocked.\n",
+                     '        // As the add-on\'s own filter: a mapped or unreadable host stays blocked.\n        dump("UNIBIRD_HOLD_ERROR " + Date.now() / 1000 + "\\n");\n')
         if fixture.get("holdThrows"):
             api = inject(api, "          const endpoint = uri.port === -1 ? io.getProtocolHandler", '          throw new Error("forced_fixture");\n          const endpoint = uri.port === -1 ? io.getProtocolHandler')
         if fixture.get("holdLimit"):
@@ -779,6 +782,8 @@ class Suite:
         assert len(ends) == 1, f"{label}: the hold must end exactly once: {ends}"
         released, reason = float(ends[0][1]), ends[0][2]
         # While the hold stands no connection to the mail server, direct or other: what was tried failed.
+        fallbacks = self.times(output, "UNIBIRD_HOLD_ERROR")
+        assert bool(fallbacks) == (scenario == "exception"), f"{label}: the hold's error path ran {len(fallbacks)} times"
         during = [e for e in events if update_now <= e["time"] < released]
         assert not during, f"{label}: connections while the hold stood: {during}"
         for phase in ["gap"] + (["beforeLimit"] if scenario == "failed" else []):
@@ -793,13 +798,13 @@ class Suite:
             assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: connections after the hold: {after}"
             outcome = f"held {released - update_now:.1f} s until the new version's filter stood, then {len(after)} connections, all through the proxy"
         elif scenario == "failed":
-            # Never before the limit; Thunderbird 140's timers at times ran up to 2.7 % late on the test machine
-            # (its own setTimeout as well), which keeps the hold closed a little longer.
+            # Ended by the timer, or by the deadline check of the first decision after the limit if the
+            # timer comes later: never before the limit, and by the access after it.
             stood = released - held[0]
-            assert reason == "limit" and limit / 1000 - 0.1 <= stood <= limit / 1000 * 1.04 + 1, f"{label}: the hold must end at its limit: {reason}, {stood:.1f} s"
+            assert reason in ("limit", "deadline") and stood >= limit / 1000 - 0.1, f"{label}: the hold must end at its limit: {reason}, {stood:.1f} s"
             direct = [e for e in after if e["peer"] == "127.0.0.1"]
-            assert direct and phases["afterLimit"]["at"] >= released, f"{label}: mail must go again after the limit: {after}"
-            outcome = f"new version never started: held {released - update_now:.1f} s (limit {limit / 1000:.0f} s), then the folder access went direct as without the add-on"
+            assert direct and phases["afterLimit"]["at"] >= released, f"{label}: mail must go again after the limit: {reason}, {released}, {phases.get('afterLimit')}, {after}"
+            outcome = f"new version never started: held {stood:.1f} s (limit {limit / 1000:.0f} s, ended by {'the timer' if reason == 'limit' else 'the deadline check'}), then the folder access went direct as without the add-on"
         else:
             assert reason == "removed" and abs(released - phases["uninstalled"]["at"]) < 1, f"{label}: the hold must end with the removal: {reason}, {released}, {phases.get('uninstalled')}"
             direct = [e for e in after if e["peer"] == "127.0.0.1"]
