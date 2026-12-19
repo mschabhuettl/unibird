@@ -611,12 +611,14 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     MailServices.accounts.addIncomingServerListener(serverListener);
     const id = this.extension.id;
     // Installs of this add-on still running: one that ends does not clear another.
-    removal = { uninstalling: false, updating: 0,
+    removal = { uninstalling: false, disabling: false, updating: 0,
       onInstalling(addon) { if (addon.id === id) removal.updating++; },
       // An install that did not replace this version (a location without precedence) is over;
       // on a real update this version has shut down before.
       onInstalled(addon) { if (addon.id === id) removal.updating = Math.max(0, removal.updating - 1); },
       onUninstalling(addon) { if (addon.id === id) removal.uninstalling = true; },
+      // Disabled while an update runs: mail goes direct as on any disabling, so no hold.
+      onDisabling(addon) { if (addon.id === id) removal.disabling = true; },
       // Also a failed update ends with this.
       onOperationCancelled(addon) {
         if (addon.id !== id) return;
@@ -641,7 +643,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     // An update, also "Update Now": the old filter's place is held until the new one stands.
     // Not when Thunderbird quits, nor on disabling or removal, where mail goes direct.
     let held = false;
-    if (!isAppShutdown && removal?.updating && !removal.uninstalling && mapping?.enabled && deadSocket) {
+    const leaving = removal?.uninstalling || removal?.disabling;
+    if (!isAppShutdown && removal?.updating && !leaving && mapping?.enabled && deadSocket) {
       try {
         hold(this.extension.id, mapping.rules.map(rule => [rule.host, rule.port]), deadSocket, deadPort);
         held = true;
@@ -660,8 +663,9 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     if (!held) deadSocket?.close();
     deadSocket = null;
     // On an update the guard stays on, so Thunderbird does not fetch mail directly in the
-    // gap before the new version has registered its filter; the new version keeps it.
-    if (!isAppShutdown && !removal?.updating) restore();
+    // gap before the new version has registered its filter; the new version keeps it. A removal or
+    // disabling while an update runs restores it.
+    if (!isAppShutdown && (!removal?.updating || leaving)) restore();
     // Experiment scripts are cached; a new version must not run the old code.
     if (!isAppShutdown) Services.obs.notifyObservers(null, "startupcache-invalidate");
     // A start that failed early left no listener.

@@ -1941,6 +1941,25 @@ test("no hold when Thunderbird quits, on disabling, on removal, or while switche
     assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null], name);
   }
 });
+test("a removal or disabling while an update runs, or an install that ended before it began, leaves no hold and restores the guard", async () => {
+  const cases = {
+    removed: f => { f.addons().onInstalling({ id: ID }); f.addons().onUninstalling({ id: ID }); },
+    disabled: f => { f.addons().onInstalling({ id: ID }); f.addons().onDisabling({ id: ID }); },
+    // A temporary reload reports the install only after the new version started.
+    unmatched: f => { f.addons().onInstalled({ id: ID }); },
+    // An undone removal ends with a cancel that no install began.
+    undone: f => { f.addons().onUninstalling({ id: ID }); f.addons().onOperationCancelled({ id: ID }); },
+  };
+  for (const [name, events] of Object.entries(cases)) {
+    const f = fixture();
+    await f.api.choose("account1", true);
+    assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), false, name);
+    events(f);
+    f.extension.onShutdown(false);
+    assert.deepEqual([f.filter(), f.closed(), f.timer()], [null, true, null], name);
+    assert.equal(f.prefs.get("mail.server.server1.login_at_startup"), true, `${name}: the guard stayed on`);
+  }
+});
 test("a hold ends at its deadline on the next decision, also without the timer", async () => {
   const f = await updated();
   const hold = f.filter();
