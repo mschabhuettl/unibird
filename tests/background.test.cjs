@@ -1297,7 +1297,7 @@ test("an available update waits for the next start: the listener is registered a
   await f.listeners.update({ version: "9.9.9" });
   assert.equal(reloaded, false);
 });
-test("a check before sending that answers after the limit changes neither state nor port", { timeout: 40000 }, async () => {
+test("a check before sending that answers after the limit: a late list starts no check, a late helper answer is applied in step", { timeout: 40000 }, async () => {
   for (const slow of ["candidates", "status"]) {
     const f = fixture();
     await tick();
@@ -1320,8 +1320,14 @@ test("a check before sending that answers after the limit changes neither state 
     answer();
     await settle();
     const after = await f.listeners.message({ action: "view" });
-    assert.equal(after.key, before.key, `${slow}: a late answer changed the state`);
-    assert.deepEqual(f.counters.ports.slice(ports), [], `${slow}: a late answer set the port`);
+    if (slow === "candidates") {
+      assert.equal(after.key, before.key, `${slow}: a late answer changed the state`);
+      assert.deepEqual(f.counters.ports.slice(ports), [], `${slow}: a late answer set the port`);
+    } else {
+      // The check of the tunnel runs to its end: what it finds is applied, port and state together.
+      const port = f.counters.ports.at(-1);
+      assert.ok((after.key === "connected" && port === 1080) || (after.key !== "connected" && port === 0), `${slow}: state ${after.key}, port ${port}`);
+    }
   }
 });
 test("a disconnect left incomplete is finished at the next check: the wish saved again, the error cleared, with its own text", async () => {
@@ -1350,4 +1356,57 @@ test("a disconnect left incomplete is finished at the next check: the wish saved
     const messages = JSON.parse(require("node:fs").readFileSync(`addon/_locales/${locale}/messages.json`, "utf8"));
     assert.ok(messages.disconnect_incomplete?.message, `${locale}: no text for an incomplete disconnect`);
   }
+});
+test("a check shared by two sends applies what the helper reports, also after the first send's limit", { timeout: 40000 }, async () => {
+  for (const running of [false, true]) {
+    const f = fixture();
+    await tick();
+    f.requestConnection();
+    f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+    await f.listeners.message({ action: "refresh" });
+    assert.equal((await f.listeners.message({ action: "view" })).key, "connected");
+    const send = f.browser.runtime.sendNativeMessage;
+    let answer = null;
+    f.browser.runtime.sendNativeMessage = (name, message) => (message.action === "status" && !answer ?
+      new Promise(resolve => { answer = resolve; }) : send(name, message));
+    // A probe now would need the port: the state check is forced to probe again.
+    f.clock.offset += 10 * 60 * 1000;
+    const first = f.listeners.send({}, { identityId: "uni" });
+    for (let i = 0; i < 50 && !answer; i++) await tick();
+    assert.ok(answer, "the first send did not ask the helper");
+    assert.equal((await first).cancel, true, "the first send was not held at its limit");
+    const second = f.listeners.send({}, { identityId: "uni" });
+    await tick();
+    // Its session still runs past the clock moved for the probe.
+    const report = running ? { running: true, port: 1080, expires: Date.now() + 3600000, missing: [] } : { running: false, missing: [] };
+    f.setStatus(report);
+    answer(report);
+    const result = await second;
+    await settle();
+    const view = await f.listeners.message({ action: "view" });
+    const port = f.counters.ports.at(-1);
+    if (running) {
+      assert.deepEqual([view.key, port], ["connected", 1080], "a running tunnel: state and port");
+    } else {
+      assert.equal(result.cancel, true, "the second send went out on a tunnel the helper reports gone");
+      assert.equal(view.key, "expired", "the reported end of the tunnel was not applied");
+      assert.equal(port, 0, "the port stayed set after the tunnel ended");
+    }
+  }
+});
+test("a probe that sets the port after a send's limit leaves state and port in step", { timeout: 40000 }, async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  const setPort = f.browser.unibird.setPort;
+  let release = null;
+  f.browser.unibird.setPort = port => (port && !release ? new Promise(resolve => { release = () => setPort(port).then(resolve); }) : setPort(port));
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true);
+  assert.ok(release, "no probe started");
+  release();
+  await settle();
+  const view = await f.listeners.message({ action: "view" });
+  const port = f.counters.ports.at(-1);
+  assert.ok((view.key === "connected" && port === 1080) || (view.key !== "connected" && port === 0), `state ${view.key}, port ${port}`);
 });
