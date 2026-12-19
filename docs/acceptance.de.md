@@ -51,7 +51,7 @@ Diese Abnahme macht eine Person mit eigenem, berechtigtem Uni-Konto. Die automat
 
 ## Add-on-Lebenszyklus
 
-- [ ] Deaktivieren, Aktivieren, Aktualisieren und Entfernen während einer Sitzung: offene und neue Verbindungen beobachten. Erwartet: deaktiviert oder entfernt heißt direkt (dokumentierte Grenze), aktiviert wieder durch den Tunnel; ein Update, das Thunderbird selbst installiert, wartet auf den nächsten Start, bis dahin bleibt die laufende Version, und nach dem Neustart geht alles durch den Tunnel; sofortiges Aktualisieren spielt es gleich ein, und bis der Schutz der neuen Version steht, höchstens 120 s, erreicht nichts den Mailserver.
+- [ ] Deaktivieren, Aktivieren, Aktualisieren und Entfernen während einer Sitzung: offene und neue Verbindungen beobachten. Erwartet: deaktiviert oder entfernt heißt direkt (dokumentierte Grenze), aktiviert wieder durch den Tunnel; ein Update, das Thunderbird selbst installiert, wartet auf den nächsten Start, bis dahin bleibt die laufende Version, und nach dem Neustart geht alles durch den Tunnel; sofortiges Aktualisieren spielt es gleich ein, und bis der Schutz der neuen Version steht, höchstens etwa 120 s, erreicht nichts den Mailserver.
 
 ## Automatische Anmeldung (nur wenn eingeschaltet geprüft)
 
