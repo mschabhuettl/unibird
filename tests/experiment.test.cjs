@@ -25,9 +25,11 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   const reads = { count: 0, hook: null, dispatched: 0 };
   const transports = [];
   const pps = { newProxyInfo: (type, host, port, user, pass, flags, timeout, failover) => ({ type, host, port, flags, failover }),
-    registerChannelFilter: (filter, priority) => { registered = filter; position = priority; }, unregisterChannelFilter: filter => { if (registered === filter) registered = null; } };
+    registerChannelFilter: (filter, priority) => { registered = filter; position = priority; order.push("filter"); }, unregisterChannelFilter: filter => { if (registered === filter) registered = null; } };
   let observer, proxyObserver = null;
   const notified = [];
+  // Filter registrations and notifications, in the order they happen.
+  const order = [];
   // The main mail window, as Services.wm finds it.
   const windows = { mail: null };
   // The password store with one entry per secret of the automatic sign-in.
@@ -36,7 +38,7 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   const services = { console: { logStringMessage: message => messages.push(message) }, logins: {
     searchLoginsAsync: async query => logins.filter(login => login.origin === query.origin && login.httpRealm === query.httpRealm),
     removeLoginAsync: async login => { logins.splice(logins.indexOf(login), 1); },
-  }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => { notified.push(topic); for (const value of [...(observers.get(topic) || [])]) value.observe(null, topic, null); },
+  }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => { notified.push(topic); order.push(topic); for (const value of [...(observers.get(topic) || [])]) value.observe(null, topic, null); },
     addObserver: (value, topic) => observers.set(topic, new Set([...(observers.get(topic) || []), value])), removeObserver: (value, topic) => observers.get(topic)?.delete(value) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
     addObserver: (prefix, value) => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = value; else observer = value; },
     removeObserver: prefix => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = null; else observer = null; },
@@ -82,7 +84,7 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
   return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
     watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, addonEvent: (name, addon) => [...addonListeners].forEach(value => value[name]?.(addon)), addonCount: () => addonListeners.size,
-    timer: () => timer, clock, messages, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
+    timer: () => timer, clock, messages, order, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
 }
 test("fail closed before login, remote DNS, no failover; unrelated channels preserved", async () => {
   const f = fixture();
@@ -1874,6 +1876,21 @@ test("an update leaves a hold on the mapped endpoints until the new version anno
   assert.equal(f.closed(), false);
   f.timer().callback.notify();
   assert.deepEqual([f.closed(), f.timer()], [true, null], "the dead port outlived the limit");
+});
+test("a hold blocks exactly the mapped host and port, case-blind and with the scheme's default port, from the last place", async () => {
+  const f = await updated();
+  const hold = f.filter();
+  assert.equal(f.position(), 0xffffffff, "the hold does not decide last");
+  assert.equal((await decide(hold, { asciiHost: "MAIL.Test", port: 993 })).port, 43210, "an upper-case host passed");
+  assert.equal(await decide(hold, { asciiHost: "mail.test", port: 2525 }), "supplied", "another port of the mapped host was blocked");
+  // Without a port in the address, the scheme's default (993 in the fixture) counts.
+  assert.equal((await decide(hold, { asciiHost: "mail.test", port: -1, scheme: "imap" })).port, 43210, "the default port passed");
+});
+test("a version announces its filter only once it is registered", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const announced = f.order.indexOf("unibird-filter-registered");
+  assert.ok(announced > f.order.indexOf("filter") && f.order.indexOf("filter") >= 0, `order: ${f.order}`);
 });
 test("a hold ends at its limit, and with a removal or disabling meanwhile", async () => {
   const limit = await updated();

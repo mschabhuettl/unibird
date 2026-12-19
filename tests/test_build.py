@@ -101,6 +101,13 @@ class BuildTests(unittest.TestCase):
             self.assertIn(f"HEAD is not the tag v{version}", refused.stderr)
             self.assertEqual((work / "updates.json").read_text(), before)
             git("tag", f"v{version}")
+            # The tag on an earlier commit: HEAD is not the release.
+            git("commit", "-q", "--allow-empty", "-m", "after the tag")
+            refused = build("--release")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(f"HEAD is not the tag v{version}", refused.stderr)
+            self.assertEqual((work / "updates.json").read_text(), before)
+            git("tag", "-f", f"v{version}")
             (work / "README.md").write_text((work / "README.md").read_text() + "\nchanged\n")
             refused = build("--release")
             self.assertNotEqual(refused.returncode, 0)

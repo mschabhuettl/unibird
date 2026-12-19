@@ -1504,6 +1504,30 @@ test("a send whose check met a connect that then returned early is held", async 
   waiting[1](answer(true));
   assert.equal((await send).cancel, true, "a send went out on the state from before the connect");
 });
+test("a disconnect owed to storage is made up also by a check that meets a running connect", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  f.hooks.refuseSet = true;
+  f.setStatus({ running: true, port: 1080, expires: Date.now() - 1000, missing: [] });
+  await f.listeners.message({ action: "refresh" }).catch(() => {});
+  f.hooks.refuseSet = false;
+  // A connect waits on its inspection; a check meanwhile still saves the owed disconnect.
+  const waiting = [];
+  const inspect = f.browser.unibird.inspect;
+  f.browser.unibird.inspect = () => (waiting.length ? inspect() : new Promise(resolve => waiting.push(() => resolve(inspect()))));
+  f.listeners.message({ action: "connect" });
+  for (let i = 0; i < 20 && !waiting.length; i++) await tick();
+  assert.equal(f.run("connecting"), true);
+  const saved = f.counters.saved.length;
+  f.clock.offset += 61000;
+  await f.listeners.message({ action: "refresh" }).catch(() => {});
+  assert.ok(f.counters.saved.slice(saved).some(values => values.wantConnection === false), "the owed save waited for the connect");
+  waiting.forEach(resolve => resolve());
+  await settle();
+});
 test("a disconnect owed to storage still stops the tunnel and is made up whatever the check meets", async () => {
   const f = fixture();
   await tick();
