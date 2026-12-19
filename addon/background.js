@@ -203,6 +203,9 @@ async function helperStatus() {
 }
 
 async function refreshOnce() {
+  // A disconnect whose save failed is saved again, whatever the check meets after, so a restart
+  // does not take the tunnel back.
+  if (owedSave && !wantConnection) await intent(false).catch(() => {});
   if (connecting) return state;
   const version = generation;
   state.checked = Date.now();
@@ -236,7 +239,12 @@ async function refreshOnce() {
       if (!await stopTunnel()) { state.key = "error"; state.error = "stop_error"; return state; }
     }
     const response = await helperStatus();
-    if (version !== generation) return state;
+    // From before a disconnect or another attempt: only an end of the tunnel is taken over, as
+    // closing is always safe.
+    if (version !== generation) {
+      if (!response.running || response.foreign) await browser.unibird.setPort(0);
+      return state;
+    }
     if (response.foreign) {
       await browser.unibird.setPort(0);
       state = inUse();
@@ -252,17 +260,12 @@ async function refreshOnce() {
     }
     if (!wantConnection) {
       await browser.unibird.setPort(0);
-      // A disconnect whose save failed is saved again, so a restart does not take the tunnel back.
-      // Failing again, it is shown.
-      if (owedSave) {
-        try {
-          await intent(false);
-        } catch (_) {
-          state = { key: "error", checked: Date.now(), expires: null, error: "disconnect_incomplete" };
-          return state;
-        }
-      }
       if (response.running && !await stopTunnel()) { state.key = "error"; state.error = "stop_error"; return state; }
+      // The save of the disconnect failed again at the start of this check: shown.
+      if (owedSave) {
+        state = { key: "error", checked: Date.now(), expires: null, error: "disconnect_incomplete" };
+        return state;
+      }
       // A failed stop, status answer or disconnect is over once the helper answers normally again.
       if (["stop_error", "status_error", "disconnect_incomplete"].includes(state.error)) { state.key = "disconnected"; state.error = null; }
       if (state.key !== "expired" && state.key !== "error") state.key = "disconnected";
@@ -452,7 +455,8 @@ async function signIn(version, existing) {
 // The compose window waits for the send check: reads of the Experiment that do not answer within
 // this time hold the mail. They normally take milliseconds; the helper's own limit is 12 s.
 const SEND_CHECK = 5000;
-// Whether this message may go out; a check past the time limit changes nothing any more.
+// Whether this message may go out. Past the time limit the message is held; what the check then
+// learns about the tunnel is still applied.
 async function sendAllowed(details, late) {
   // Read afresh: the mapping, which the filter uses, names the account, and the "No proxy for"
   // list may have changed before its notification arrived.
@@ -471,11 +475,13 @@ async function sendAllowed(details, late) {
   // Only identities sending through an outgoing server on the university list use the tunnel.
   if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return true;
   await refresh();
-  return !late() && state.key === "connected" && !bypass;
+  // While a connect runs, the state is not checked: held, the next send is decided anew.
+  return !late() && !connecting && state.key === "connected" && !bypass;
 }
 // Thunderbird installs an update it finds at once, also mid-session, and between the old version's
-// end and the new one's start no filter stands. A listener makes it wait for the next start, where
-// the start-up safeguard holds; it does nothing, so the update is not applied before.
+// end and the new one's start no filter stands. A listener makes an update Thunderbird installs by
+// itself wait for the next start, where the start-up safeguard holds; it does nothing. "Update Now"
+// in the Add-ons Manager still applies it at once.
 browser.runtime.onUpdateAvailable.addListener(() => {});
 browser.compose.onBeforeSend.addListener(async (tab, details) => {
   let timer, expired = false;

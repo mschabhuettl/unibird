@@ -1438,3 +1438,64 @@ test("a failed save of disconnecting is made up for even after another error, an
     assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected", other);
   }
 });
+test("a send while a connect runs is held, also when an older check answers that the tunnel is gone", { timeout: 40000 }, async () => {
+  for (const variant of ["older check", "connect's own status"]) {
+    const f = fixture();
+    await tick();
+    f.requestConnection();
+    f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+    await f.listeners.message({ action: "refresh" });
+    const send = f.browser.runtime.sendNativeMessage;
+    let answer = null;
+    f.browser.runtime.sendNativeMessage = (name, message) => (message.action === "status" && !answer ?
+      new Promise(resolve => { answer = resolve; }) : send(name, message));
+    let during;
+    if (variant === "older check") {
+      f.clock.offset += 10 * 60 * 1000;
+      const first = f.listeners.send({}, { identityId: "uni" });
+      for (let i = 0; i < 50 && !answer; i++) await tick();
+      assert.equal((await first).cancel, true);
+      f.listeners.message({ action: "connect" });
+      await tick();
+      during = f.listeners.send({}, { identityId: "uni" });
+      await tick();
+      f.setStatus({ running: false, missing: [] });
+      answer({ running: false, missing: [] });
+    } else {
+      f.listeners.message({ action: "connect" });
+      for (let i = 0; i < 50 && !answer; i++) await tick();
+      during = f.listeners.send({}, { identityId: "uni" });
+    }
+    assert.equal((await during).cancel, true, `${variant}: a send went out while a connect ran`);
+    if (variant === "older check") {
+      await settle();
+      assert.equal(f.counters.ports.at(-1), 0, `${variant}: the port stayed set after the helper reported the tunnel gone`);
+    } else {
+      answer({ running: false, missing: [] });
+    }
+    await settle();
+    await f.listeners.message({ action: "disconnect" });
+  }
+});
+test("a disconnect owed to storage still stops the tunnel and is made up whatever the check meets", async () => {
+  const f = fixture();
+  await tick();
+  f.requestConnection();
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  // The session ends while storage refuses: the wish cannot be saved, the tunnel still runs.
+  f.hooks.refuseSet = true;
+  f.setStatus({ running: true, port: 1080, expires: Date.now() - 1000, missing: [] });
+  await f.listeners.message({ action: "refresh" }).catch(() => {});
+  const stops = () => f.counters.messages.filter(message => message.action === "stop").length;
+  const before = stops();
+  f.clock.offset += 61000;
+  await f.listeners.message({ action: "refresh" }).catch(() => {});
+  assert.ok(stops() > before, "a running tunnel was not stopped while the save was refused");
+  // Storage works again, but the helper does not answer: the save is made up all the same.
+  f.hooks.refuseSet = false;
+  f.failStatus(true);
+  const saved = f.counters.saved.length;
+  await f.listeners.message({ action: "refresh" }).catch(() => {});
+  assert.ok(f.counters.saved.slice(saved).some(values => values.wantConnection === false), "the save was not made up while the helper did not answer");
+});
