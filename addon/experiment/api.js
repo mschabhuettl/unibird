@@ -412,7 +412,7 @@ function hold(id, rules, socket, port) {
   const release = () => {
     if (!held) return;
     held = false;
-    for (const step of [() => service.unregisterChannelFilter(holder), () => socket.close(), () => timer.cancel(),
+    for (const step of [() => service.unregisterChannelFilter(holdFilter), () => socket.close(), () => timer.cancel(),
       () => observers.removeObserver(observer, FILTER_TOPIC), () => manager.removeAddonListener(listener)]) {
       try { step(); } catch (_) { /* Released as far as it goes. */ }
     }
@@ -420,7 +420,7 @@ function hold(id, rules, socket, port) {
   const observer = { observe: release };
   // Removed or switched off meanwhile: without the add-on, mail goes direct.
   const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };
-  const holder = {
+  const holdFilter = {
     QueryInterface: ChromeUtils.generateQI(["nsIProtocolProxyChannelFilter"]),
     applyFilter(channel, supplied, callback) {
       let result = supplied;
@@ -445,7 +445,7 @@ function hold(id, rules, socket, port) {
       callback.onProxyFilterResult(result);
     },
   };
-  service.registerChannelFilter(holder, 0xffffffff);
+  service.registerChannelFilter(holdFilter, 0xffffffff);
   observers.addObserver(observer, FILTER_TOPIC);
   manager.addAddonListener(listener);
   timer.initWithCallback({ notify: release }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);

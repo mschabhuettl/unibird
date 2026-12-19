@@ -135,8 +135,8 @@ class Suite:
         if mode == "exception":
             api = inject(api, "          result = proxy(activePort);", '          throw new Error("forced_fixture");')
         # The hold an updated version leaves behind: when it stands and why it ends.
-        api = inject(api, "  service.registerChannelFilter(holder, 0xffffffff);\n",
-                     '  service.registerChannelFilter(holder, 0xffffffff);\n  dump("UNIBIRD_HOLD_SET " + Date.now() / 1000 + "\\n");\n')
+        api = inject(api, "  service.registerChannelFilter(holdFilter, 0xffffffff);\n",
+                     '  service.registerChannelFilter(holdFilter, 0xffffffff);\n  dump("UNIBIRD_HOLD_SET " + Date.now() / 1000 + "\\n");\n')
         released = lambda reason: f'{{ if (held) dump("UNIBIRD_HOLD_RELEASED " + Date.now() / 1000 + " {reason}\\n"); release(); }}'
         api = inject(api, "  const observer = { observe: release };", f"  const observer = {{ observe: () => {released('announced')} }};")
         api = inject(api, "  const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };",
