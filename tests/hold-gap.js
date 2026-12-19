@@ -29,6 +29,8 @@ function holdGap(scenario, limit) {
     at(limit / 1000 - 8, () => access("beforeLimit"));
     at(limit / 1000 + 4, () => access("afterLimit"));
     at(limit / 1000 + 12, async () => quit());
+  } else if (scenario === "off") {
+    at(12, async () => quit());
   } else if (scenario === "uninstall") {
     at(4, async () => {
       const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");

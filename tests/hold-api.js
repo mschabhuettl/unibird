@@ -24,9 +24,14 @@ async testLifecycle() {
     if (!install) await new Promise(resolve => setTimeout(resolve, 100));
   }
   emit("postponed", { postponed: Boolean(install) });
+  const scenario = Services.prefs.getStringPref("unibird.fixture.scenario");
+  if (scenario === "off") {
+    // Switched off for the account by the user: its mail goes direct, an update holds nothing.
+    mapping.enabled = false;
+    save();
+  }
   // What the new version's start does in the test: its Experiment starts 8 s late, or never
   // within the run; its start-up hook does what a user does meanwhile.
-  const scenario = Services.prefs.getStringPref("unibird.fixture.scenario");
   Services.prefs.setIntPref("unibird.fixture.delay", ["failed", "uninstall"].includes(scenario) ? 600000 : 8000);
   Services.prefs.setStringPref("unibird.fixture.gap", scenario);
   setTimeout(() => {

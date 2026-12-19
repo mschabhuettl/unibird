@@ -764,14 +764,19 @@ class Suite:
         subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
         events = [e for e in self.events(since) if e.get("host") == UNI and e["kind"] in ("imap", "smtp")]
         records = self.records(output)
-        # A new version whose Experiment never starts leaves its background waiting for a connection.
-        errors = [r for r in records if "error" in r and not (scenario == "failed" and r["error"].startswith("Error: timeout: connected"))]
+        # A new version whose Experiment never starts, or that is switched off, leaves its background waiting for a connection.
+        errors = [r for r in records if "error" in r and not (scenario in ("failed", "off") and r["error"].startswith("Error: timeout: connected"))]
         assert not errors, f"{label}: {errors}"
         phases = {r["phase"]: r for r in records if "phase" in r}
         assert phases.get("postponed", {}).get("postponed"), f"{label}: the update did not wait: {phases}"
         assert [path for _, path in requests][:2] == ["/updates.json", "/update.xpi"], f"{label}: update server requests: {requests}"
         update_now = phases["updateNow"]["at"]
         held = self.times(output, "UNIBIRD_HOLD_SET")
+        if scenario == "off":
+            direct = [e for e in events if e["time"] >= phases["gap"]["at"] and e["peer"] == "127.0.0.1"]
+            assert not held and direct, f"{label}: switched off, an update must hold nothing: {held}, {direct}"
+            print(f"PASS {label}: switched off for the account: Update Now left no hold, the folder access went direct as documented", flush=True)
+            return
         assert len(held) == 1 and held[0] >= update_now, f"{label}: the old version left no hold behind: {held}"
         ends = [line.split() for line in output.splitlines() if line.startswith("UNIBIRD_HOLD_RELEASED ")]
         assert len(ends) == 1, f"{label}: the hold must end exactly once: {ends}"
@@ -1126,7 +1131,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-exception", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
+         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):
