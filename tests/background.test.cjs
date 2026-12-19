@@ -1504,6 +1504,34 @@ test("a send whose check met a connect that then returned early is held", async 
   waiting[1](answer(true));
   assert.equal((await send).cancel, true, "a send went out on the state from before the connect");
 });
+test("a newer check does not clear for a waiting send that its own check met a connect", async () => {
+  // A newer check starts k microtasks after the send's check ended, before the send resumes.
+  for (let k = 0; k <= 12; k++) {
+    const f = fixture();
+    await tick();
+    f.requestConnection();
+    f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+    assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+    const answer = valid => ({ mapping: { accountId: "account1", enabled: true }, valid, bypass: null });
+    const waiting = [];
+    let calls = 0;
+    f.browser.unibird.inspect = () => (++calls === 1 || calls === 3 ? new Promise(resolve => waiting.push(resolve)) : Promise.resolve(answer(true)));
+    f.listeners.message({ action: "connect" });
+    for (let i = 0; i < 20 && waiting.length < 1; i++) await tick();
+    const send = f.listeners.send({}, { identityId: "uni" });
+    for (let i = 0; i < 20 && waiting.length < 2; i++) await tick();
+    assert.equal(waiting.length, 2, "the send's check did not wait");
+    waiting[0](answer(false));
+    for (let i = 0; i < 20; i++) await tick();
+    assert.equal(f.run("connecting"), false);
+    let later = Promise.resolve();
+    for (let i = 0; i < k; i++) later = later.then(() => {});
+    later.then(() => { f.listeners.message({ action: "refresh" }); });
+    waiting[1](answer(true));
+    assert.equal((await send).cancel, true, `k=${k}: a newer check let the send out on the state from before the connect`);
+    await settle();
+  }
+});
 test("a disconnect owed to storage is made up also by a check that meets a running connect", async () => {
   const f = fixture();
   await tick();

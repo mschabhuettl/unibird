@@ -7,8 +7,6 @@ let wantConnection = false;
 let stopPending = false;
 let loginWindow = null;
 let connecting = false;
-// The last check met a running connect and returned without checking: its state is not current.
-let unchecked = false;
 let connectTask = null;
 let loginAbort = null;
 let generation = 0;
@@ -208,8 +206,9 @@ async function refreshOnce() {
   // A disconnect whose save failed is saved again, whatever the check meets after, so a restart
   // does not take the tunnel back.
   if (owedSave && !wantConnection) await intent(false).catch(() => {});
-  unchecked = connecting;
-  if (connecting) return state;
+  // A check that meets a running connect returns without checking: its state is not current,
+  // which its own result says, so a newer check cannot clear it for those waiting on this one.
+  if (connecting) return { ...state, unchecked: true };
   const version = generation;
   state.checked = Date.now();
   const candidate = await account();
@@ -330,7 +329,8 @@ browser.unibird.onBypassChanged.addListener(() => { bypassed().catch(() => {}); 
 // The check of the tunnel is shared and runs to its end, whoever waits for it: what the helper
 // reports is applied, also after a send stopped waiting, so state and port stay in step.
 function refresh() {
-  if (!refreshTask) refreshTask = refreshOnce().then(bypassed).finally(() => { refreshTask = null; });
+  if (!refreshTask) refreshTask = refreshOnce().then(async checked => ({ ...await bypassed(), unchecked: checked.unchecked === true }))
+    .finally(() => { refreshTask = null; });
   return refreshTask;
 }
 
@@ -477,10 +477,10 @@ async function sendAllowed(details, late) {
   const holding = chosen ? [chosen] : inspected.bypass ? candidates : [];
   // Only identities sending through an outgoing server on the university list use the tunnel.
   if (!holding.some(item => item?.identities.some(identity => identity.id === details.identityId && identity.tunnelled))) return true;
-  await refresh();
+  const checked = await refresh();
   // While a connect runs, or when the check met one, the state is not checked: held, the next
   // send is decided anew.
-  return !late() && !connecting && !unchecked && state.key === "connected" && !bypass;
+  return !late() && !connecting && !checked.unchecked && state.key === "connected" && !bypass;
 }
 // Thunderbird installs an update it finds at once, also mid-session, and between the old version's
 // end and the new one's start no filter stands. A listener makes an update Thunderbird installs by
