@@ -742,8 +742,12 @@ class Suite:
         assert not errors, f"{label}: {errors}"
         records = [r for r in self.records(output) if "phase" in r]
         phases = {r["phase"]: r["at"] for r in records}
-        assert {"installed", "disabled", "reenabled", "enabled", "postponed", "waitingSent", "waitingLate", "updated", "removed",
-                "lifecycleComplete"} <= set(phases), phases
+        assert {"installed", "disabled", "reenabled", "enabled", "postponed", "waitingSent", "waitingLate", "updated", "restarted",
+                "removed", "lifecycleComplete"} <= set(phases), phases
+        # The startup safeguard stays on while the update waits and after the start that applied it.
+        guards = {r["phase"]: r["guard"] for r in records if "guard" in r}
+        assert set(guards) == {"postponed", "waitingLate", "restarted"} and all(v == [False, False] for v in guards.values()), \
+            f"{label}: the startup safeguard must stay on: {guards}"
         builds = {r["phase"]: r["build"] for r in records if "build" in r}
         assert builds == {"installed": current, "enabled": current, "postponed": current, "waitingLate": current, "updated": f"{current}.1"}, \
             f"{label}: running code per phase: {builds}"
@@ -756,14 +760,18 @@ class Suite:
         held = [e for e in events if e.get("host") == UNI and (
             (e["kind"] == "imap" and e["time"] < restarted and ends.get(e["connection"], float("inf")) > phases["postponed"])
             or (e["kind"] == "smtp" and phases["postponed"] <= e["time"] < restarted))]
-        assert any(e["kind"] == "imap" for e in held) and any(e["kind"] == "smtp" for e in held), \
+        assert any(e["kind"] == "imap" and e["time"] >= phases["postponed"] for e in held) and any(e["kind"] == "smtp" for e in held), \
             f"{label}: the accesses while the update waits did not happen: {held}"
         assert all(e["peer"] == "127.0.0.9" for e in held), f"{label}: direct connection while the update waited: {held}"
         delivered = [e for e in events if e["kind"] == "message" and e["host"] == UNI and phases["postponed"] <= e["time"] < restarted]
         assert delivered and all(e["peer"] == "127.0.0.9" for e in delivered), f"{label}: the message sent while waiting: {delivered}"
-        # From the second start until the new version is connected: nothing direct either.
+        # The second start: the new version's Experiment starts 8 s late; until its filter stands
+        # Thunderbird fetches nothing by itself, and from then on until connected all goes through the proxy.
+        registered = min(t for t in self.times(second, "UNIBIRD_REGISTERED"))
+        early = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and restarted <= e["time"] < registered]
+        assert not early, f"{label}: Thunderbird connected before the new version's filter stood: {early}"
         started = [e for e in events if e["kind"] in ("imap", "smtp") and e["host"] == UNI and restarted <= e["time"] < phases["updated"]]
-        assert all(e["peer"] == "127.0.0.9" for e in started), f"{label}: direct connection at the start that applied the update: {started}"
+        assert started and all(e["peer"] == "127.0.0.9" for e in started), f"{label}: connections at the start that applied the update: {started}"
         secrets = {r["phase"]: r["secrets"] for r in records if "secrets" in r}
         assert secrets == {"disabled": 1, "lifecycleComplete": 0}, f"{label}: the 2FAuth token must stay on disable and go with removal: {secrets}"
         stored = {r["phase"]: r["mapping"] for r in records if "mapping" in r}
@@ -790,7 +798,8 @@ class Suite:
         print(f"PASS {label}: through the background with automatic sign-in; open IMAP closed on disable; " + "; ".join(summary)
               + f"; update found by Thunderbird's own check on the local server, it waited for the next start ({current} kept running);"
               f" while it waited: {len(held)} connections ({sorted(e['kind'] for e in held)}), all through the proxy, message delivered through the proxy;"
-              f" the next start ran {builds['updated']}, {len(started)} connections until connected, all through the proxy;"
+              f" the next start ran {builds['updated']}, its filter {registered - restarted:.0f} s after the start with none before,"
+              f" {len(started)} connections until connected, all through the proxy; startup safeguard on throughout;"
               " stored mapping and 2FAuth token kept on disable, both gone after removal", flush=True)
 
     # ----- lines 5 to 9: product flows ------------------------------------------------
