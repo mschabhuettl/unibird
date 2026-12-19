@@ -751,7 +751,7 @@ class Suite:
         label = f"{version}-hold-{scenario}" + ("-real" if limit == 120000 else "")
         folder, profile = self.profile(label)
         twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
-        fixture = {"twofa": twofa, "holdLimit": limit, "holdThrows": scenario == "exception"}
+        fixture = {"twofa": twofa, "holdLimit": limit, "holdThrows": scenario == "exception", "scenario": scenario}
         current, requests, server = self.update_server(folder, profile, "hold", fixture, {"unibird.fixture.scenario": scenario})
         env = self.home(folder)
         (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
@@ -764,8 +764,7 @@ class Suite:
         subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
         events = [e for e in self.events(since) if e.get("host") == UNI and e["kind"] in ("imap", "smtp")]
         records = self.records(output)
-        # A new version whose Experiment never starts, or that is switched off, leaves its background waiting for a connection.
-        errors = [r for r in records if "error" in r and not (scenario in ("failed", "off") and r["error"].startswith("Error: timeout: connected"))]
+        errors = [r for r in records if "error" in r]
         assert not errors, f"{label}: {errors}"
         phases = {r["phase"]: r for r in records if "phase" in r}
         assert phases.get("postponed", {}).get("postponed"), f"{label}: the update did not wait: {phases}"

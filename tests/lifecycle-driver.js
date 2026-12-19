@@ -12,6 +12,8 @@ async function waitFor(condition, label, seconds = 30) {
 (async () => {
   await pause(1000);
   const stage = await browser.unibird.testStage();
+  // A new version that never connects in its case (it never starts, or is switched off) has nothing to report.
+  if (stage > 0 && ["failed", "off"].includes(FIXTURE.scenario)) return;
   if (stage === 0) {
     // Automatic sign-in as the options page sets it up; the background connects.
     await handleMessage({ action: "choose", accountId: "account1", enabled: true });
