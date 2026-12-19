@@ -51,7 +51,7 @@ This acceptance is done by a person with their own authorized university account
 
 ## Add-on lifecycle
 
-- [ ] Disable, enable, update and remove during a session: observe open and new connections. Expected: disabled or removed means direct (documented limit), enabled means through the tunnel again; an update Thunderbird installs by itself waits for the next start, the running version stays in place until then, and after the restart everything goes through the tunnel; "Update Now" applies it at once, and what happens in that moment may go direct (documented limit).
+- [ ] Disable, enable, update and remove during a session: observe open and new connections. Expected: disabled or removed means direct (documented limit), enabled means through the tunnel again; an update Thunderbird installs by itself waits for the next start, the running version stays in place until then, and after the restart everything goes through the tunnel; "Update Now" applies it at once, and until the new version's protection stands, at most 120 s, nothing reaches the mail server.
 
 ## Automatic sign-in (checked only when it is turned on)
 
