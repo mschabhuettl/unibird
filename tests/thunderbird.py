@@ -110,7 +110,7 @@ class Suite:
         if updates:
             manifest["browser_specific_settings"]["gecko"]["update_url"] = updates
         manifest["permissions"] += ["compose.send", f"https://{UNI}/*"]
-        product = mode in ("product", "auto", "nohelper", "lifecycle", "bypass")
+        product = mode in ("product", "auto", "nohelper", "lifecycle", "bypass", "hold")
         base = ["university.js", "policy.js"]
         manifest["background"]["scripts"] = base + (["gateway.js", "totp.js", "autologin.js", "background.js"] if product else []) + ["driver.js"]
         cfg = self.config
@@ -134,11 +134,27 @@ class Suite:
             api = inject(api, "      for (const name of Object.keys(mapping.guard || {})) Services.prefs.setBoolPref(name, false);\n", "")
         if mode == "exception":
             api = inject(api, "          result = proxy(activePort);", '          throw new Error("forced_fixture");')
+        # The hold an updated version leaves behind: when it stands and why it ends.
+        api = inject(api, "  service.registerChannelFilter(holder, 0xffffffff);\n",
+                     '  service.registerChannelFilter(holder, 0xffffffff);\n  dump("UNIBIRD_HOLD_SET " + Date.now() / 1000 + "\\n");\n')
+        released = lambda reason: f'{{ if (held) dump("UNIBIRD_HOLD_RELEASED " + Date.now() / 1000 + " {reason}\\n"); release(); }}'
+        api = inject(api, "  const observer = { observe: release };", f"  const observer = {{ observe: () => {released('announced')} }};")
+        api = inject(api, "  const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };",
+                     f"  const listener = {{ onUninstalling(addon) {{ if (addon.id === id) {released('removed')} }}, onDisabling(addon) {{ if (addon.id === id) {released('removed')} }} }};")
+        api = inject(api, "        if (held && Date.now() >= deadline) release();", f"        if (held && Date.now() >= deadline) {released('limit')}")
+        api = inject(api, "  timer.initWithCallback({ notify: release }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);",
+                     f"  timer.initWithCallback({{ notify: () => {released('limit')} }}, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);")
+        if fixture.get("holdThrows"):
+            api = inject(api, "          const endpoint = uri.port === -1 ? io.getProtocolHandler", '          throw new Error("forced_fixture");\n          const endpoint = uri.port === -1 ? io.getProtocolHandler')
+        if fixture.get("holdLimit"):
+            api = inject(api, "const HOLD_LIMIT = 120000;", f"const HOLD_LIMIT = {int(fixture['holdLimit'])};")
         # Start-up hook: optional delay of the whole Experiment start, read from a test pref.
         api = inject(api, "  onStartup() {", """  onStartup() {
     Cc["@mozilla.org/network/native-dns-override;1"].getService(Ci.nsINativeDNSResolverOverride).addIPOverride("mail.uni.test", "127.0.0.2");
     const fixtureDelay = Services.prefs.getIntPref("unibird.fixture.delay", 0);
     dump("UNIBIRD_START " + Date.now() / 1000 + " delay=" + fixtureDelay + "\\n");
+    const gap = Services.prefs.getStringPref("unibird.fixture.gap", "");
+    if (gap) { Services.prefs.clearUserPref("unibird.fixture.gap"); holdGap(gap, HOLD_LIMIT); }
     if (fixtureDelay) setTimeout(() => this.startFixture(), fixtureDelay); else this.startFixture();
   }
   startFixture() {""")
@@ -161,8 +177,14 @@ class Suite:
                           {"name": "accountKey", "type": "string"}, {"name": "host", "type": "string"}, {"name": "port", "type": "integer"},
                           {"name": "socketType", "type": "integer"}, {"name": "email", "type": "string"},
                           {"name": "connect", "type": "integer", "optional": True}]}]
-        if mode == "lifecycle":
-            extra += (TESTS / "lifecycle-api.js").read_text()
+        if mode == "hold":
+            extra += (TESTS / "hold-api.js").read_text()
+            api = (TESTS / "hold-gap.js").read_text() + api
+            # A new version whose Experiment never starts in the run also never ran its start.
+            api = inject(api, "  onShutdown(isAppShutdown) {\n", "  onShutdown(isAppShutdown) {\n    if (!removal) return;\n")
+        if mode in ("lifecycle", "hold"):
+            if mode == "lifecycle":
+                extra += (TESTS / "lifecycle-api.js").read_text()
             # Marks which package's Experiment code actually runs.
             api = f"const FIXTURE_BUILD = {json.dumps(manifest['version'])};\n" + api
             functions += [{"name": "testStage", "type": "function", "async": True, "parameters": []},
@@ -177,7 +199,7 @@ class Suite:
                                 '    expiredNotified = true;\n    browser.unibird.testLog(JSON.stringify({ notification: true }));\n')
             entries["background.js"] = background.encode()
         driver = {"transport": "transport-driver.js", "exception": "transport-driver.js", "product": "product-driver.js",
-                  "auto": "auto-driver.js", "nohelper": "nohelper-driver.js", "lifecycle": "lifecycle-driver.js",
+                  "auto": "auto-driver.js", "nohelper": "nohelper-driver.js", "lifecycle": "lifecycle-driver.js", "hold": "lifecycle-driver.js",
                   "bypass": "bypass-driver.js"}[mode]
         entries["driver.js"] = (f"const FIXTURE = {json.dumps(fixture)};\n" + (TESTS / driver).read_text()).encode()
         entries["manifest.json"] = json.dumps(manifest).encode()
@@ -687,11 +709,7 @@ class Suite:
                   "no direct connection of the mapped host", flush=True)
 
     # ----- line 4: lifecycle ----------------------------------------------------------
-    def lifecycle(self, binary, version):
-        label = f"{version}-lifecycle"
-        folder, profile = self.profile(label)
-        twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
-        fixture = {"twofa": twofa}
+    def update_server(self, folder, profile, mode, fixture, prefs=None):
         # A local update server in place of the release page: the installed package names it, and
         # it offers the shipped version with one more part.
         served = folder / "updates"
@@ -699,8 +717,8 @@ class Suite:
         port = available_port()
         base = f"http://127.0.0.1:{port}"
         current = json.loads(addon_entries()["manifest.json"])["version"]
-        self.package(profile / f"extensions/{ADDON_ID}.xpi", "lifecycle", fixture, updates=f"{base}/updates.json")
-        self.package(served / "update.xpi", "lifecycle", fixture, version=f"{current}.1", updates=f"{base}/updates.json")
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", mode, fixture, updates=f"{base}/updates.json")
+        self.package(served / "update.xpi", mode, fixture, version=f"{current}.1", updates=f"{base}/updates.json")
         gecko = json.loads(addon_entries()["manifest.json"])["browser_specific_settings"]["gecko"]
         (served / "updates.json").write_text(json.dumps({"addons": {ADDON_ID: {"updates": [{
             "version": f"{current}.1", "update_link": f"{base}/update.xpi",
@@ -717,12 +735,81 @@ class Suite:
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Updates)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        # Update checks only in this case; plain http for the local server, and nothing fetched
+        # Update checks only in these cases; plain http for the local server, and nothing fetched
         # from the add-on repository.
         (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "extensions.update.enabled": True,
                                                      "extensions.checkUpdateSecurity": False,
                                                      "extensions.getAddons.cache.enabled": False,
-                                                     "extensions.systemAddon.update.enabled": False}))
+                                                     "extensions.systemAddon.update.enabled": False, **(prefs or {})}))
+        return current, requests, server
+
+    def hold(self, binary, version, scenario):
+        # "Update Now" while the old version runs: its hold keeps the mapped endpoints closed until
+        # the new version's filter stands; a version that never starts, a removal meanwhile and a
+        # failure inside the hold do not leave mail open or blocked for good.
+        limit = 120000 if os.environ.get("UNIBIRD_HOLD_LIMIT") == "real" else 30000
+        label = f"{version}-hold-{scenario}" + ("-real" if limit == 120000 else "")
+        folder, profile = self.profile(label)
+        twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
+        fixture = {"twofa": twofa, "holdLimit": limit, "holdThrows": scenario == "exception"}
+        current, requests, server = self.update_server(folder, profile, "hold", fixture, {"unibird.fixture.scenario": scenario})
+        env = self.home(folder)
+        (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
+        Path(self.config["end_session"]).unlink(missing_ok=True)
+        since = self.mark()
+        try:
+            output = self.launch(binary, profile, folder / "thunderbird.log", env, limit / 1000 + 180, done=())
+        finally:
+            server.shutdown()
+        subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
+        events = [e for e in self.events(since) if e.get("host") == UNI and e["kind"] in ("imap", "smtp")]
+        records = self.records(output)
+        # A new version whose Experiment never starts leaves its background waiting for a connection.
+        errors = [r for r in records if "error" in r and not (scenario == "failed" and r["error"].startswith("Error: timeout: connected"))]
+        assert not errors, f"{label}: {errors}"
+        phases = {r["phase"]: r for r in records if "phase" in r}
+        assert phases.get("postponed", {}).get("postponed"), f"{label}: the update did not wait: {phases}"
+        assert [path for _, path in requests][:2] == ["/updates.json", "/update.xpi"], f"{label}: update server requests: {requests}"
+        update_now = phases["updateNow"]["at"]
+        held = self.times(output, "UNIBIRD_HOLD_SET")
+        assert len(held) == 1 and held[0] >= update_now, f"{label}: the old version left no hold behind: {held}"
+        ends = [line.split() for line in output.splitlines() if line.startswith("UNIBIRD_HOLD_RELEASED ")]
+        assert len(ends) == 1, f"{label}: the hold must end exactly once: {ends}"
+        released, reason = float(ends[0][1]), ends[0][2]
+        # While the hold stands no connection to the mail server, direct or other: what was tried failed.
+        during = [e for e in events if update_now <= e["time"] < released]
+        assert not during, f"{label}: connections while the hold stood: {during}"
+        for phase in ["gap"] + (["beforeLimit"] if scenario == "failed" else []):
+            assert phase in phases and phases[phase]["at"] < released, f"{label}: {phase} did not happen while the hold stood: {phases}"
+            assert phases.get(phase + "Sent", {}).get("status", 0) != 0, f"{label}: the message of {phase} went out: {phases.get(phase + 'Sent')}"
+        after = [e for e in events if e["time"] >= released]
+        if scenario in ("now", "exception"):
+            registered = [t for t in self.times(output, "UNIBIRD_REGISTERED") if t > update_now]
+            assert reason == "announced" and registered and abs(released - registered[0]) < 1, \
+                f"{label}: the hold must end when the new version's filter stands: {reason}, {released}, {registered}"
+            assert phases.get("updated", {}).get("build") == f"{current}.1", f"{label}: the new version did not run: {phases.get('updated')}"
+            assert after and all(e["peer"] == "127.0.0.9" for e in after), f"{label}: connections after the hold: {after}"
+            outcome = f"held {released - update_now:.1f} s until the new version's filter stood, then {len(after)} connections, all through the proxy"
+        elif scenario == "failed":
+            assert reason == "limit" and abs(released - update_now - limit / 1000) < 3, f"{label}: the hold must end at its limit: {reason}, {released - update_now:.1f} s"
+            direct = [e for e in after if e["peer"] == "127.0.0.1"]
+            assert direct and phases["afterLimit"]["at"] >= released, f"{label}: mail must go again after the limit: {after}"
+            outcome = f"new version never started: held {released - update_now:.1f} s (limit {limit / 1000:.0f} s), then the folder access went direct as without the add-on"
+        else:
+            assert reason == "removed" and abs(released - phases["uninstalled"]["at"]) < 1, f"{label}: the hold must end with the removal: {reason}, {released}, {phases.get('uninstalled')}"
+            direct = [e for e in after if e["peer"] == "127.0.0.1"]
+            assert direct, f"{label}: mail must go direct after the removal: {after}"
+            outcome = f"removed while held: the hold ended with the removal ({released - update_now:.1f} s after Update Now), then the folder access went direct"
+        print(f"PASS {label}: Update Now applied the update at once; while the hold stood a folder access and a message"
+              + (" (and again shortly before the limit)" if scenario == "failed" else "") + " reached nothing, the message failed;"
+              + (" a failure inside the hold kept it closed;" if scenario == "exception" else "") + f" {outcome}", flush=True)
+
+    def lifecycle(self, binary, version):
+        label = f"{version}-lifecycle"
+        folder, profile = self.profile(label)
+        twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
+        fixture = {"twofa": twofa}
+        current, requests, server = self.update_server(folder, profile, "lifecycle", fixture)
         env = self.home(folder)
         (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
         Path(self.config["end_session"]).unlink(missing_ok=True)
@@ -740,6 +827,7 @@ class Suite:
         output = first + second
         errors = [r for r in self.records(output) if "error" in r]
         assert not errors, f"{label}: {errors}"
+        assert "UNIBIRD_HOLD_SET" not in output, f"{label}: a hold was left behind outside an update in the session"
         records = [r for r in self.records(output) if "phase" in r]
         phases = {r["phase"]: r["at"] for r in records}
         assert {"installed", "disabled", "reenabled", "enabled", "postponed", "waitingSent", "waitingLate", "updated", "restarted",
@@ -1038,7 +1126,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
+         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-exception", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):
@@ -1173,6 +1261,8 @@ def main():
                     suite.product(binary, version, "auto", {"wrong_secret": True}, "auto_code_refused_clock", "local")
                 elif mode == "lifecycle":
                     suite.lifecycle(binary, version)
+                elif mode.startswith("hold-"):
+                    suite.hold(binary, version, mode.removeprefix("hold-"))
                 elif mode == "startup":
                     suite.startup(binary, version)
                 elif mode == "restart":

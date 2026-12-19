@@ -390,6 +390,67 @@ const serverListener = {
   onServerChanged() {},
 };
 
+// Between the end of a version that is being updated and the start of the new one no filter of
+// the add-on stands. The old version leaves a hold behind that keeps the mapped endpoints on the
+// dead port until the new version tells it has registered its filter. Contract across versions:
+// every version announces its filter on this topic, and a hold ends at the first announcement.
+const FILTER_TOPIC = "unibird-filter-registered";
+// A version that never starts must not block university mail until Thunderbird restarts: after
+// this time the hold ends as if the add-on were gone. A new version normally starts within a
+// second of the old one's end.
+const HOLD_LIMIT = 120000;
+
+// Built from plain data and services only: the Experiment it comes from is unloaded meanwhile.
+function hold(id, rules, socket, port) {
+  const service = pps, io = Services.io, observers = Services.obs, manager = AddonManager;
+  const resolves = Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST;
+  const deadline = Date.now() + HOLD_LIMIT;
+  const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+  let held = true;
+  const blocked = () => service.newProxyInfo("socks", "127.0.0.1", port, "", "", resolves, 0, null);
+  const fallback = blocked();
+  const release = () => {
+    if (!held) return;
+    held = false;
+    for (const step of [() => service.unregisterChannelFilter(holder), () => socket.close(), () => timer.cancel(),
+      () => observers.removeObserver(observer, FILTER_TOPIC), () => manager.removeAddonListener(listener)]) {
+      try { step(); } catch (_) { /* Released as far as it goes. */ }
+    }
+  };
+  const observer = { observe: release };
+  // Removed or switched off meanwhile: without the add-on, mail goes direct.
+  const listener = { onUninstalling(addon) { if (addon.id === id) release(); }, onDisabling(addon) { if (addon.id === id) release(); } };
+  const holder = {
+    QueryInterface: ChromeUtils.generateQI(["nsIProtocolProxyChannelFilter"]),
+    applyFilter(channel, supplied, callback) {
+      let result = supplied;
+      try {
+        if (held && Date.now() >= deadline) release();
+        if (held) {
+          const uri = channel.URI;
+          const host = uri.asciiHost.toLowerCase();
+          const endpoint = uri.port === -1 ? io.getProtocolHandler(uri.scheme).defaultPort : uri.port;
+          if (rules.some(([ruleHost, rulePort]) => ruleHost === host && rulePort === endpoint)) result = blocked();
+        }
+      } catch (_) {
+        // As the add-on's own filter: a mapped or unreadable host stays blocked.
+        try {
+          let host = null;
+          try { host = channel.URI.asciiHost.toLowerCase(); } catch (_unknown) { /* Unknown host. */ }
+          if (held && (host === null || rules.some(([ruleHost]) => ruleHost === host))) result = fallback;
+        } catch (_failed) {
+          result = fallback;
+        }
+      }
+      callback.onProxyFilterResult(result);
+    },
+  };
+  service.registerChannelFilter(holder, 0xffffffff);
+  observers.addObserver(observer, FILTER_TOPIC);
+  manager.addAddonListener(listener);
+  timer.initWithCallback({ notify: release }, HOLD_LIMIT, Ci.nsITimer.TYPE_ONE_SHOT);
+}
+
 function register() {
   if (filter) return;
   // The dead port stays bound by the add-on for its lifetime, so no other local process
@@ -459,6 +520,7 @@ function register() {
     },
   };
   pps.registerChannelFilter(filter, 0xffffffff);
+  Services.obs.notifyObservers(null, FILTER_TOPIC);
 }
 
 function probe(rule, port) {
@@ -554,13 +616,23 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     closeIncoming();
     if (filter) pps.unregisterChannelFilter(filter);
     filter = null;
+    // An update, also "Update Now": the old filter's place is held until the new one stands.
+    // Not when Thunderbird quits, nor on disabling or removal, where mail goes direct.
+    let held = false;
+    if (!isAppShutdown && removal.updating && !removal.uninstalling && mapping?.enabled && deadSocket) {
+      try {
+        hold(this.extension.id, mapping.rules.map(rule => [rule.host, rule.port]), deadSocket, deadPort);
+        held = true;
+      } catch (_) { /* Then as without the hold. */ }
+    }
     pending = false;
     queued = false;
     failed = false;
     undispatched = false;
     unsaved = false;
     closePending = false;
-    deadSocket?.close();
+    // A hold keeps the dead port bound and closes it at its end.
+    if (!held) deadSocket?.close();
     deadSocket = null;
     // On an update the guard stays on, so Thunderbird does not fetch mail directly in the
     // gap before the new version has registered its filter; the new version keeps it.
