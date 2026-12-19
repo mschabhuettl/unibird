@@ -98,9 +98,18 @@ async function account() {
   return (await browser.unibird.candidates()).find(item => item.id === selected);
 }
 
+// A wish to disconnect that could not be saved is owed until a save goes through, whatever is
+// shown meanwhile; a new wish to connect replaces it.
+let owedSave = false;
 async function intent(value) {
   wantConnection = value;
-  await browser.storage.local.set({ wantConnection });
+  owedSave = false;
+  try {
+    await browser.storage.local.set({ wantConnection });
+  } catch (error) {
+    owedSave = !value;
+    throw error;
+  }
 }
 
 // Stops asked for, and those not answered yet: a status answer from around a stop says nothing
@@ -244,9 +253,14 @@ async function refreshOnce() {
     if (!wantConnection) {
       await browser.unibird.setPort(0);
       // A disconnect whose save failed is saved again, so a restart does not take the tunnel back.
-      // Failing again, it stays shown.
-      if (state.error === "disconnect_incomplete") {
-        try { await intent(false); } catch (_) { return state; }
+      // Failing again, it is shown.
+      if (owedSave) {
+        try {
+          await intent(false);
+        } catch (_) {
+          state = { key: "error", checked: Date.now(), expires: null, error: "disconnect_incomplete" };
+          return state;
+        }
       }
       if (response.running && !await stopTunnel()) { state.key = "error"; state.error = "stop_error"; return state; }
       // A failed stop, status answer or disconnect is over once the helper answers normally again.

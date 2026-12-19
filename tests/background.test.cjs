@@ -1410,3 +1410,31 @@ test("a probe that sets the port after a send's limit leaves state and port in s
   const port = f.counters.ports.at(-1);
   assert.ok((view.key === "connected" && port === 1080) || (view.key !== "connected" && port === 0), `state ${view.key}, port ${port}`);
 });
+test("a failed save of disconnecting is made up for even after another error, and when the stop failed too", async () => {
+  for (const other of ["status", "stop"]) {
+    const f = fixture();
+    await tick();
+    f.requestConnection();
+    f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+    await f.listeners.message({ action: "refresh" });
+    f.hooks.refuseSet = true;
+    // The helper ends the tunnel on the stop, unless the stop is the other failure.
+    f.setStatus({ running: false, missing: [] });
+    const send = f.browser.runtime.sendNativeMessage;
+    if (other === "stop") f.browser.runtime.sendNativeMessage = async (name, message) => (message.action === "stop" ? { running: true, port: 1080, missing: [] } : send(name, message));
+    await f.listeners.message({ action: "disconnect" }).catch(() => {});
+    if (other === "status") {
+      f.failStatus(true);
+      await f.listeners.message({ action: "refresh" });
+      assert.equal((await f.listeners.message({ action: "view" })).key, "helper_missing", "the other error did not replace the shown one");
+      f.failStatus(false);
+    }
+    f.browser.runtime.sendNativeMessage = send;
+    f.setStatus({ running: false, missing: [] });
+    f.hooks.refuseSet = false;
+    const saved = f.counters.saved.length;
+    await f.listeners.message({ action: "refresh" });
+    assert.ok(f.counters.saved.slice(saved).some(values => values.wantConnection === false), `${other}: the failed save was not made up for`);
+    assert.equal((await f.listeners.message({ action: "view" })).key, "disconnected", other);
+  }
+});
