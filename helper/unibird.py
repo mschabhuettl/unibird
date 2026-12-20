@@ -91,8 +91,9 @@ def session_listens(session, started, inodes):
 
 # 127.0.0.1 as /proc/net/tcp writes it; the IPv6 table writes 32 digits.
 LOOPBACK = "0100007F"
-# Longest path a Unix socket address holds, without the closing zero byte.
-SOCKET_PATH_MAX = 107
+# A socket path the add-on takes into a file URL unchanged: at most the 107 bytes a Unix socket address
+# holds, without characters a URL would read differently.
+SOCKET_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,106}")
 
 
 def copy(source, target):
@@ -189,18 +190,19 @@ class Relay:
             conn.close()
 
     def close(self):
+        # Whole under the guard: the watcher closes the wake pipe only after the first close is through.
         with self.guard:
             if self.closed:
                 return
             self.closed = True
-        self.path.unlink(missing_ok=True)
-        # A shutdown wakes the accepting thread; a close alone would not.
-        try:
-            self.listener.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self.listener.close()
-        os.write(self.wake[1], b"x")
+            self.path.unlink(missing_ok=True)
+            # A shutdown wakes the accepting thread; a close alone would not.
+            try:
+                self.listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.listener.close()
+            os.write(self.wake[1], b"x")
 
 
 def end_session(session, started, leader=None):
@@ -344,10 +346,11 @@ class Tunnel:
         """A Unix socket under a new random name for this tunnel; on any failure none, tried again at the next status."""
         try:
             path = socket_directory() / f"tun-{secrets.token_hex(8)}.sock"
-            if len(os.fsencode(path)) > SOCKET_PATH_MAX:
+            if not SOCKET_PATH.fullmatch(str(path)):
                 raise OSError("socket_path")
             self.relay = Relay(path, self.port, self.child.pid, self.started, pid, inode)
-        except (OSError, UnsafeDirectory):
+        # AttributeError: a Python before 3.9 has no pidfd_open.
+        except (OSError, UnsafeDirectory, AttributeError):
             self.relay = None
 
     def consume_output(self, child):

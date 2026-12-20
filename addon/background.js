@@ -201,7 +201,7 @@ async function helperStatus() {
   // newer one routes through its socket only; a ready tunnel without one stays blocked.
   outdated = !("path" in response);
   if (!outdated && response.running && !response.foreign && !response.starting &&
-    !(typeof response.path === "string" && /^\/[!-~]{1,106}$/.test(response.path))) throw new Error("socket_error");
+    !(typeof response.path === "string" && /^\/[A-Za-z0-9._/-]{1,106}$/.test(response.path))) throw new Error("socket_error");
   // An answer from before a disconnect or another attempt, or from around a stop, says nothing
   // about the tunnel now.
   const accepted = version === generation && quiet && before === stops;

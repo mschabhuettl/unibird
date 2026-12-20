@@ -258,7 +258,7 @@
     "message": "Der installierte Helfer ist älter als dieses Add-on. Installiere bitte den aktuellen Helfer von der Release-Seite; bis dahin geht die Mail auf dem bisherigen Weg."
   },
   "socket_error": {
-    "message": "Der Helfer konnte seinen privaten Socket nicht anlegen. Uni-Mail bleibt gesperrt; installiere den aktuellen Helfer erneut."
+    "message": "Der Helfer konnte seinen privaten Socket nicht anlegen, etwa weil XDG_RUNTIME_DIR fehlt und der Pfad des Home-Verzeichnisses zu lang ist oder ungewöhnliche Zeichen enthält. Uni-Mail bleibt gesperrt."
   },
   "helper_where": {
     "message": "UniBird braucht sein Helferprogramm auf diesem Rechner. Es liegt mit Anleitung auf der Release-Seite."

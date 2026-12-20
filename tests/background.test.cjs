@@ -1598,7 +1598,7 @@ test("a helper with the Unix socket is routed through it; one before it through 
   assert.equal((await f.listeners.message({ action: "view" })).outdated, false);
 });
 test("a ready tunnel whose helper names no usable socket stays blocked with its own error", async () => {
-  for (const path of [null, "", "relative.sock", "/with space.sock", `/${"a".repeat(107)}`, 5]) {
+  for (const path of [null, "", "relative.sock", "/with space.sock", "/a%2Fb.sock", "/a#b.sock", "/a?b.sock", `/${"a".repeat(107)}`, 5]) {
     const f = fixture();
     await tick();
     await f.requestConnection();
