@@ -190,7 +190,9 @@ class Relay:
         while not (rows := peer_sockets(self.port, local)) and time.monotonic() < deadline:
             time.sleep(.005)
         # The owner first: inode numbers repeat once their counter wraps, a socket's owner cannot be faked.
-        others = {row for row in rows if row[1] != os.getuid()}
+        # A socket without a file (inode 0: queued in the listener, orphaned or closing) shows owner 0 on
+        # kernels before 6.16 or so, and nobody can read from it.
+        others = {row for row in rows if row[1] != os.getuid() and row != ("0", 0)}
         inodes = {inode for inode, _ in rows}
         if rows and not others and (inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"}))):
             return "own"

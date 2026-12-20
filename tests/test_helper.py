@@ -1463,6 +1463,9 @@ class RelayTests(unittest.TestCase):
         with patch.object(host, "peer_sockets", side_effect=[{("999999999", uid)}, set()]):
             self.assertEqual(through(path, b"w"), b"")
         self.assertTrue(os.path.exists(path), "an own connection closed meanwhile counted as foreign")
+        # A queued connection as older kernels show it: no inode, owner 0.
+        with patch.object(host, "peer_sockets", return_value={("0", 0)}):
+            self.assertEqual(through(path, b"q"), b"q", "a queued connection of an older kernel was refused")
         with patch.object(host, "peer_sockets", return_value={("999999999", uid)}):
             self.assertEqual(through(path, b"z"), b"")
         self.assertFalse(os.path.exists(path), "a foreign other end left the socket")
