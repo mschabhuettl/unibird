@@ -24,6 +24,7 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   // reads: how often the accounts are listed, as a check does; hook runs on each.
   const reads = { count: 0, hook: null, dispatched: 0 };
   const transports = [];
+  const probeProxies = [];
   const pps = { newProxyInfo: (type, host, port, user, pass, flags, timeout, failover) => ({ type, host, port, flags, failover }),
     registerChannelFilter: (filter, priority) => { registered = filter; position = priority; order.push("filter"); }, unregisterChannelFilter: filter => { if (registered === filter) registered = null; } };
   let observer, proxyObserver = null;
@@ -59,7 +60,7 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
         { hostname: "mail.test", port: 2525, socketType: 2 } : { hostname: "mail.test", port: 587, socketType: 2 }; } }) } } } : { setTimeout, clearTimeout }, generateQI() {} },
     Cc: new Proxy({}, { get: (_, name) => name.includes("protocol-proxy") ? { getService: () => pps } : name.includes("socket-transport") ? { getService: () => ({
         // Each pending probe delivers one read event; null ends the stream.
-        createTransport: types => { transports.push([...types]); return { close() {}, openInputStream: () => { const input = { data: "", ended: false, QueryInterface() { return this; }, close() {},
+        createTransport: (types, _host, _port, proxyInfo) => { transports.push([...types]); probeProxies.push(proxyInfo); return { close() {}, openInputStream: () => { const input = { data: "", ended: false, QueryInterface() { return this; }, close() {},
           available() { if (input.ended && !input.data) throw new Error("NS_BASE_STREAM_CLOSED"); return input.data.length; },
           asyncWait(callback) { pendingProbes.push((data = "* OK IMAP ready\r\n") => { if (data === null) input.ended = true; else input.data += data; callback.onInputStreamReady(input); }); } }; return input; } }; }
       }) } : name.includes("timer") ? { createInstance: () => ({ initWithCallback(callback, ms) { timer = { callback, ms }; }, cancel() { timer = null; } }) } :
@@ -82,7 +83,7 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   extension.onStartup();
   // A connection to the dead port: the listener must take it and close it at once.
   const connect = () => { const transport = { closed: false, close() { this.closed = true; } }; listener?.onSocketAccepted(null, transport); accepted.push(transport); return transport; };
-  return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports,
+  return { extension, api: extension.getAPI().unibird, reads, prefs, incoming, pendingProbes, position: () => position, changed: name => observer?.observe(null, "nsPref:changed", name), proxyListChanged: () => proxyObserver?.observe(null, "nsPref:changed", "network.proxy.no_proxies_on"), serverLoaded: server => serverListener?.onServerLoaded(server), transports, probeProxies,
     watching: () => ({ observer: observer !== null, servers: serverListener !== null, proxyList: proxyObserver !== null }), filter: () => registered, closed: () => closed, listening: () => listener !== null, connect, addons: () => addonListener, addonEvent: (name, addon) => [...addonListeners].forEach(value => value[name]?.(addon)), addonCount: () => addonListeners.size,
     run: code => vm.runInContext(code, context), timer: () => timer, clock, messages, order, observing: topic => observers.get(topic)?.size ?? 0, notified, logins, account, accounts, windows, ci, services };
 }
@@ -2012,4 +2013,35 @@ test("an install that did not replace the running version leaves no hold on a la
   f.addons().onInstalled({ id: ID });
   f.extension.onShutdown(false);
   assert.deepEqual([f.filter(), f.closed()], [null, true]);
+});
+test("a route through the helper's Unix socket goes to SOCKS at its file URL; no route is the dead port", async () => {
+  const f = fixture();
+  await f.api.choose("account1", true);
+  const apply = uri => new Promise(resolve => f.filter().applyFilter({ URI: uri }, null, { onProxyFilterResult: resolve }));
+  const path = "/run/user/1000/unibird/tun-0123456789abcdef.sock";
+  const connected = f.api.setPort(path);
+  f.pendingProbes.shift()();
+  assert.equal(await connected, true);
+  assert.deepEqual({ ...f.probeProxies.at(-1) }, { type: "socks", host: `file://${path}`, port: 0, flags: 1, failover: null }, "the probe did not go through the socket");
+  assert.deepEqual({ ...await apply({ asciiHost: "mail.test", port: 993 }) }, { type: "socks", host: `file://${path}`, port: 0, flags: 1, failover: null });
+  // A helper before the socket: its port on 127.0.0.1, as before.
+  const old = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await old, true);
+  assert.deepEqual({ ...await apply({ asciiHost: "mail.test", port: 993 }) }, { type: "socks", host: "127.0.0.1", port: 1080, flags: 1, failover: null });
+  await f.api.setPort(0);
+  assert.deepEqual({ ...await apply({ asciiHost: "mail.test", port: 993 }) }, { type: "socks", host: "127.0.0.1", port: 43210, flags: 1, failover: null });
+  // A socket that does not answer as the mail server leaves the route closed.
+  const dead = f.api.setPort(path);
+  f.pendingProbes.shift()(null);
+  assert.equal(await dead, false);
+  assert.equal((await apply({ asciiHost: "mail.test", port: 993 })).port, 43210);
+});
+test("the API accepts only a port or an absolute socket path of printable characters", () => {
+  const schema = JSON.parse(fs.readFileSync("addon/experiment/schema.json", "utf8"));
+  const [choiceInt, choiceString] = schema[0].functions.find(item => item.name === "setPort").parameters[0].choices;
+  assert.deepEqual([choiceInt.minimum, choiceInt.maximum], [0, 65535]);
+  const pattern = new RegExp(choiceString.pattern);
+  for (const good of ["/run/user/1000/unibird/tun-0123456789abcdef.sock", `/${"a".repeat(106)}`]) assert.ok(pattern.test(good), good);
+  for (const bad of ["relative", "/with space", "/new\nline", `/${"a".repeat(107)}`, "/", ""]) assert.ok(!pattern.test(bad), bad);
 });

@@ -302,7 +302,7 @@ test("a refused save does not stop a running sign-in", async () => {
 test("popup and choice say that an account with a new mail server needs confirming again", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "",
     options: [], add(option) { this.options.push(option); }, replaceChildren(...options) { this.options = options; }, addEventListener() {} });
-  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "accounts", "enabled", "empty", "choice"].map(id => [id, element()]));
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere", "accounts", "enabled", "empty", "choice"].map(id => [id, element()]));
   const view = { key: "reconfirm", selected: "account1", enabled: true, candidates: [{ id: "account1", name: "Uni", host: "mail.test", outside: [], error: null,
     reconfirm: true, identities: [{ id: "id1", email: "test@edu.uni-graz.at" }] }] };
   const browser = { i18n: { getMessage: key => key }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
@@ -432,7 +432,7 @@ test("a refused confirmation says so beside the choice", async () => {
 });
 test("the popup says where the helper comes from when it is missing", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
-  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));
   let key = "helper_missing";
   const browser = { i18n: { getMessage: name => name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => ({ key, candidates: [] }) } };
   const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
@@ -440,13 +440,29 @@ test("the popup says where the helper comes from when it is missing", async () =
   for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
   await settle();
   assert.equal(ids.helperHint.hidden, false);
+  assert.equal(ids.helperWhere.textContent, "helper_where");
   key = "disconnected";
+  await vm.runInContext("render()", context);
+  assert.equal(ids.helperHint.hidden, true);
+});
+test("the popup asks to update a helper older than the add-on, while mail still goes", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));
+  let view = { key: "connected", outdated: true, candidates: [] };
+  const browser = { i18n: { getMessage: name => name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  assert.equal(ids.status.textContent, "● connected");
+  assert.deepEqual([ids.helperHint.hidden, ids.helperWhere.textContent], [false, "helper_outdated"]);
+  view = { key: "connected", outdated: false, candidates: [] };
   await vm.runInContext("render()", context);
   assert.equal(ids.helperHint.hidden, true);
 });
 test("the popup names the \"No proxy for\" entry and keeps the tunnel's own action", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
-  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));
   let view = { key: "connected", bypass: ".uni-graz.at", candidates: [] };
   const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name },
     runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
@@ -464,7 +480,7 @@ test("the popup names the \"No proxy for\" entry and keeps the tunnel's own acti
 });
 test("the popup draws again when the background asks", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
-  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));
   let view = { key: "connected", bypass: null, candidates: [] }, listener = null;
   const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name },
     runtime: { onMessage: { addListener: fn => { listener = fn; } }, sendMessage: async () => view } };
@@ -494,7 +510,7 @@ test("the secret of the source not chosen is neither stored nor sent", async () 
 });
 test("the popup offers disconnecting whenever the own tunnel runs, whatever the state", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
-  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint"].map(id => [id, element()]));
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));
   let view = { key: "error", error: "tunnel_error", running: true, candidates: [] };
   const browser = { i18n: { getMessage: name => name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
   const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };

@@ -254,6 +254,12 @@
   "choice_saved_off": {
     "message": "Gespeichert. UniBird ist für dieses Konto aus; seine Mail geht ohne VPN."
   },
+  "helper_outdated": {
+    "message": "Der installierte Helfer ist älter als dieses Add-on. Installiere bitte den aktuellen Helfer von der Release-Seite; bis dahin geht die Mail auf dem bisherigen Weg."
+  },
+  "socket_error": {
+    "message": "Der Helfer konnte seinen privaten Socket nicht anlegen. Uni-Mail bleibt gesperrt; installiere den aktuellen Helfer erneut."
+  },
   "helper_where": {
     "message": "UniBird braucht sein Helferprogramm auf diesem Rechner. Es liegt mit Anleitung auf der Release-Seite."
   },

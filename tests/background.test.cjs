@@ -1578,3 +1578,37 @@ test("a disconnect owed to storage still stops the tunnel and is made up whateve
   await f.listeners.message({ action: "refresh" }).catch(() => {});
   assert.ok(f.counters.saved.slice(saved).some(values => values.wantConnection === false), "the save was not made up while the helper did not answer");
 });
+test("a helper with the Unix socket is routed through it; one before it through its port, with a hint to update it", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  const path = "/run/user/1000/unibird/tun-0123456789abcdef.sock";
+  f.setStatus({ running: true, port: 1080, path, expires: Date.now() + 100000, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  assert.equal(f.counters.ports.at(-1), path, "the port was used although the helper named its socket");
+  assert.equal((await f.listeners.message({ action: "view" })).outdated, false);
+  assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, undefined);
+  // An older helper: mail goes the way before the socket, and the popup asks to update the helper.
+  f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
+  assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
+  assert.equal(f.counters.ports.at(-1), 1080);
+  assert.equal((await f.listeners.message({ action: "view" })).outdated, true);
+  f.setStatus({ running: true, port: 1080, path, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.message({ action: "view" })).outdated, false);
+});
+test("a ready tunnel whose helper names no usable socket stays blocked with its own error", async () => {
+  for (const path of [null, "", "relative.sock", "/with space.sock", `/${"a".repeat(107)}`, 5]) {
+    const f = fixture();
+    await tick();
+    await f.requestConnection();
+    f.setStatus({ running: true, port: 1080, path, expires: Date.now() + 100000, missing: [] });
+    const state = await f.listeners.message({ action: "refresh" });
+    assert.deepEqual([state.key, state.error], ["error", "socket_error"], `path ${path}`);
+    assert.equal(f.counters.ports.at(-1), 0, "the port was used for a helper that has a socket field");
+    assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, true);
+    // A tunnel still starting has no socket yet, and is no error.
+    f.setStatus({ running: true, starting: true, port: null, path: null, expires: null, missing: [] });
+    assert.equal((await f.listeners.message({ action: "refresh" })).key, "signing_in");
+  }
+});

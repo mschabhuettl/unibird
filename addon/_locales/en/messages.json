@@ -254,6 +254,12 @@
   "choice_saved_off": {
     "message": "Saved. UniBird is off for this account; its mail goes without the VPN."
   },
+  "helper_outdated": {
+    "message": "The installed helper is older than this add-on. Please install the current helper from the release page; until then mail goes the previous way."
+  },
+  "socket_error": {
+    "message": "The helper could not set up its private socket. University mail stays blocked; install the current helper again."
+  },
   "helper_where": {
     "message": "UniBird needs its helper program on this computer. It is on the release page, with instructions."
   },

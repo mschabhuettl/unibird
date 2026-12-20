@@ -32,7 +32,9 @@ async function render(rescan = false) {
     action.dataset.action = view.stopPending || view.running || ["connected", "signing_in"].includes(view.key) ? "disconnect" : "connect";
     action.textContent = t(view.key === "expired" && action.dataset.action === "connect" ? "sign_again" : action.dataset.action);
     action.disabled = action.dataset.action === "connect" && ["account_missing", "reconfirm", "helper_missing", "disabled"].includes(view.key);
-    document.getElementById("helperHint").hidden = view.key !== "helper_missing";
+    // An older helper still carries mail, the way before the Unix socket: a hint to update it.
+    document.getElementById("helperHint").hidden = view.key !== "helper_missing" && !view.outdated;
+    document.getElementById("helperWhere").textContent = t(view.key !== "helper_missing" && view.outdated ? "helper_outdated" : "helper_where");
   }
   const reason = document.getElementById("reason");
   if (reason) {

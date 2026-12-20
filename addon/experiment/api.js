@@ -45,8 +45,10 @@ async function removeSecretLogins(name) {
   }
 }
 
-function proxy(port) {
-  return pps.newProxyInfo("socks", "127.0.0.1", port || deadPort, "", "",
+// The route is the helper's Unix socket, or the port on 127.0.0.1 of a helper before it; none is the dead port.
+function proxy(route) {
+  return typeof route === "string" ? pps.newProxyInfo("socks", `file://${route}`, 0, "", "",
+    Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST, 0, null) : pps.newProxyInfo("socks", "127.0.0.1", route || deadPort, "", "",
     Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST, 0, null);
 }
 

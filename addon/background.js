@@ -181,6 +181,8 @@ async function sessionEnded() {
 
 // The helper last reported a tunnel of this profile running: it can be ended, whatever the state.
 let ownTunnel = false;
+// The helper's last answer had no Unix socket field: it is older than this add-on.
+let outdated = false;
 async function helperStatus() {
   const version = generation;
   const quiet = !stopping;
@@ -195,11 +197,16 @@ async function helperStatus() {
   if (!Array.isArray(response.missing) || response.missing.length || typeof response.running !== "boolean") throw new Error("helper_missing");
   // A starting tunnel runs but has no port yet: its proxy does not listen yet.
   if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
+  // A helper before the Unix socket names no path: its port, as before, and a hint to update it. A
+  // newer one routes through its socket only; a ready tunnel without one stays blocked.
+  outdated = !("path" in response);
+  if (!outdated && response.running && !response.foreign && !response.starting &&
+    !(typeof response.path === "string" && /^\/[!-~]{1,106}$/.test(response.path))) throw new Error("socket_error");
   // An answer from before a disconnect or another attempt, or from around a stop, says nothing
   // about the tunnel now.
   const accepted = version === generation && quiet && before === stops;
   if (accepted) ownTunnel = response.running && !response.foreign;
-  return { ...response, accepted };
+  return { ...response, route: outdated ? response.port : response.path, accepted };
 }
 
 async function refreshOnce() {
@@ -290,8 +297,8 @@ async function refreshOnce() {
         connect();
       }
     } else {
-      const fresh = state.key === "connected" && probed.port === response.port && Date.now() - probed.at < PROBE_INTERVAL;
-      const reachable = fresh || await probeRoute(response.port);
+      const fresh = state.key === "connected" && probed.port === response.route && Date.now() - probed.at < PROBE_INTERVAL;
+      const reachable = fresh || await probeRoute(response.route);
       if (version !== generation) { await browser.unibird.setPort(0); return state; }
       if (reachable) markConnected();
       state = { key: reachable ? "connected" : "error", checked: Date.now(), expires: reachable ? response.expires : null,
@@ -302,8 +309,9 @@ async function refreshOnce() {
     if (version !== generation) return state;
     await browser.unibird.setPort(0);
     const transient = error.message === "status_error" || (wantConnection && error.message !== "helper_missing");
-    state.key = transient || error.message === "unsafe_directory" ? "error" : "helper_missing";
-    state.error = error.message === "unsafe_directory" ? "unsafe_directory" : transient ? "status_error" : null;
+    const lasting = ["unsafe_directory", "socket_error"].includes(error.message);
+    state.key = transient || lasting ? "error" : "helper_missing";
+    state.error = lasting ? error.message : transient ? "status_error" : null;
   }
   return state;
 }
@@ -368,7 +376,7 @@ async function connectOnce(version) {
     expiredNotified = false;
     // A session started or adopted now that ends later is an ended session.
     firstCheck = false;
-    if (existing.running && !existing.starting && (!existing.expires || existing.expires > Date.now()) && await probeRoute(existing.port)) {
+    if (existing.running && !existing.starting && (!existing.expires || existing.expires > Date.now()) && await probeRoute(existing.route)) {
       if (version !== generation) return;
       markConnected();
       state = { key: "connected", checked: Date.now(), expires: existing.expires, error: null };
@@ -393,7 +401,7 @@ async function connectOnce(version) {
       }
       if (response.foreign) throw new Error("in_use");
       if (!response.running) throw new Error(response.taken ? "port_taken" : "tunnel_error");
-      if (!response.starting && (!response.expires || response.expires > Date.now()) && await probeRoute(response.port)) {
+      if (!response.starting && (!response.expires || response.expires > Date.now()) && await probeRoute(response.route)) {
         if (version !== generation) { await browser.unibird.setPort(0); return; }
         markConnected();
         state = { key: "connected", checked: Date.now(), expires: response.expires, error: null };
@@ -410,7 +418,7 @@ async function connectOnce(version) {
       // Another profile started its tunnel meanwhile: ours never ran, theirs is not ours to stop.
       if (error.message === "in_use") { state = inUse(); return; }
       const unsafe = error.message === "unsafe_directory" || await stopTunnel().then(() => false, stopError => stopError.message === "unsafe_directory");
-      const known = ["login_cancelled", "login_timeout", "tunnel_error", "helper_missing", "unsafe_directory", "port_taken", "status_error"];
+      const known = ["login_cancelled", "login_timeout", "tunnel_error", "helper_missing", "unsafe_directory", "port_taken", "status_error", "socket_error"];
       state = { key: error.message === "helper_missing" ? "helper_missing" : "error", checked: Date.now(), expires: null,
         // An unsafe directory also fails the stop; it is the cause to name.
         error: unsafe ? "unsafe_directory" : stopPending ? "stop_error" : error.message === "helper_missing" ? null :
@@ -523,7 +531,7 @@ async function handleMessage(message) {
   switch (message.action) {
     case "view": {
       const chosen = await account();
-      return { ...state, bypass, running: ownTunnel, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
+      return { ...state, bypass, running: ownTunnel, outdated, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
         candidates: await browser.unibird.candidates() };
     }
     case "refresh": return refresh();
