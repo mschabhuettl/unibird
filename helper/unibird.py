@@ -101,8 +101,9 @@ LOOPBACKS = {LOOPBACK, "0000000000000000FFFF00000100007F"}
 
 def peer_sockets(port, local):
     """Inode numbers of the sockets at the other end of a loopback connection from local to port: the
-    rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table."""
-    found = []
+    rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table. A set: a table
+    read while it changes may show a row twice."""
+    found = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
             lines = Path(table).read_text().splitlines()[1:]
@@ -112,7 +113,7 @@ def peer_sockets(port, local):
             fields = line.split()
             (near, near_port), (far, far_port) = (field.rsplit(":", 1) for field in fields[1:3])
             if near in LOOPBACKS and far in LOOPBACKS and int(near_port, 16) == port and int(far_port, 16) == local:
-                found.append(fields[9])
+                found.add(fields[9])
     return found
 # A socket path the add-on takes into a file URL unchanged: at most the 103 bytes Thunderbird's network
 # address holds for a Unix socket, without characters a URL would read differently.
@@ -178,15 +179,19 @@ class Relay:
         return (listening_sockets(self.port).get(self.inode) == LOOPBACK
                 and session_listens(self.session, self.started, {self.inode}))
 
-    def peer_owned(self, local):
-        """The other end of the connection from local is the listener's: not yet taken from its queue
-        (no inode), or held by the proxy. Waits briefly for the row of a connection still being set up."""
-        for attempt in range(100):
-            inodes = peer_sockets(self.port, local)
-            if inodes:
-                break
+    def peer(self, local):
+        """Whose the other end of the connection from local is: "own" if it is the listener's, not yet
+        taken from its queue (no inode) or held by the proxy; "foreign" if a socket no member of the
+        tunnel holds; None if it cannot be told, for a connection still being set up or one the proxy
+        accepted and closed meanwhile. Waits at most half a second for the row."""
+        deadline = time.monotonic() + .5
+        while not (inodes := peer_sockets(self.port, local)) and time.monotonic() < deadline:
             time.sleep(.005)
-        return len(inodes) == 1 and (inodes[0] == "0" or session_listens(self.session, self.started, {f"socket:[{inodes[0]}]"}))
+        if inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"})):
+            return "own"
+        # Only a socket of someone else closes the relay; an unclear answer refuses this connection.
+        held = {inode for inode in inodes - {"0"} if session_listens(self.session, self.started, {f"socket:[{inode}]"})}
+        return "foreign" if inodes - {"0"} - held else None
 
     def watch(self):
         # poll, not select: the helper may have descriptors above 1024.
@@ -222,8 +227,10 @@ class Relay:
                 if not self.owned():
                     self.close()
                 return
-            if not (self.owned() and self.peer_owned(upstream.getsockname()[1])):
-                self.close()
+            peer = self.peer(upstream.getsockname()[1]) if self.owned() else "foreign"
+            if peer != "own":
+                if peer == "foreign":
+                    self.close()
                 return
             upstream.settimeout(None)
             back = threading.Thread(target=copy, args=(upstream, conn), daemon=True)
@@ -394,7 +401,7 @@ class Tunnel:
         try:
             path = socket_directory() / f"tun-{secrets.token_hex(8)}.sock"
             # Also no "." or ".." segments or double slashes: a file URL would read them differently.
-            if not SOCKET_PATH.fullmatch(str(path)) or os.path.normpath(path) != str(path):
+            if not SOCKET_PATH.fullmatch(str(path)) or os.path.normpath(path) != str(path) or "//" in str(path):
                 raise OSError("socket_path")
             self.relay = Relay(path, self.port, self.child.pid, self.started, pid, inode)
         # Whatever fails, no socket, and the supervisor goes on (a Python before 3.9 has no pidfd_open).

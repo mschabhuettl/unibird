@@ -1451,6 +1451,17 @@ class RelayTests(unittest.TestCase):
                 self.assertFalse(tunnel.status()["running"], "a failed check left the tunnel running")
                 tunnel.stop()
 
+    def test_an_other_end_that_cannot_be_told_refuses_only_that_connection(self):
+        tunnel = self.tunnel()
+        path = named_path(tunnel.status)
+        with patch.object(host, "peer_sockets", return_value=set()):
+            self.assertEqual(through(path, b"x"), b"")
+        self.assertTrue(os.path.exists(path), "an unclear answer closed the socket")
+        self.assertEqual(through(path, b"y"), b"y")
+        with patch.object(host, "peer_sockets", return_value={"999999999"}):
+            self.assertEqual(through(path, b"z"), b"")
+        self.assertFalse(os.path.exists(path), "a foreign other end left the socket")
+
     def test_a_proxy_on_another_address_gets_no_socket(self):
         for bind in ("0.0.0.0", "::"):
             with self.subTest(bind=bind):
