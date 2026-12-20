@@ -260,6 +260,14 @@
   "socket_error": {
     "message": "Der Helfer konnte seinen privaten Socket nicht anlegen, etwa weil XDG_RUNTIME_DIR fehlt und der Pfad des Home-Verzeichnisses zu lang ist oder ungewöhnliche Zeichen enthält. Uni-Mail bleibt gesperrt."
   },
+  "refused_connections": {
+    "message": "Der Helfer hat in den letzten zehn Minuten $COUNT$ Verbindungen abgewiesen, weil er nicht bestätigen konnte, dass sie den Tunnel erreichen. Ein anderes Programm auf diesem Rechner könnte stören; Mail kann solange fehlschlagen.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
   "helper_where": {
     "message": "UniBird braucht sein Helferprogramm auf diesem Rechner. Es liegt mit Anleitung auf der Release-Seite."
   },

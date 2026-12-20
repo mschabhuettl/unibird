@@ -183,6 +183,8 @@ async function sessionEnded() {
 let ownTunnel = false;
 // The helper's last answer had no Unix socket field: it is older than this add-on.
 let outdated = false;
+// Connections the helper refused in the last ten minutes because their other end could not be told.
+let refused = 0;
 async function helperStatus() {
   const version = generation;
   const quiet = !stopping;
@@ -210,6 +212,7 @@ async function helperStatus() {
   if (accepted) {
     ownTunnel = response.running && !response.foreign;
     outdated = older;
+    refused = Number.isInteger(response.refused) ? response.refused : 0;
   }
   return { ...response, route: older ? response.port : usable ? response.path : null, socketError: !usable, accepted };
 }
@@ -540,7 +543,7 @@ async function handleMessage(message) {
   switch (message.action) {
     case "view": {
       const chosen = await account();
-      return { ...state, bypass, running: ownTunnel, outdated, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
+      return { ...state, bypass, running: ownTunnel, outdated, refused, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
         candidates: await browser.unibird.candidates() };
     }
     case "refresh": return refresh();

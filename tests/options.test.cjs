@@ -445,6 +445,24 @@ test("the popup says where the helper comes from when it is missing", async () =
   await vm.runInContext("render()", context);
   assert.equal(ids.helperHint.hidden, true);
 });
+test("the popup names many connections the helper refused, as another program may be at work", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));
+  let view = { key: "connected", refused: 2, candidates: [] };
+  const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  assert.equal(ids.error.textContent, "");
+  view = { key: "connected", refused: 5, candidates: [] };
+  await vm.runInContext("render()", context);
+  assert.equal(ids.error.textContent, "refused_connections:5");
+  // An error of its own comes first.
+  view = { key: "error", error: "tunnel_error", refused: 5, candidates: [] };
+  await vm.runInContext("render()", context);
+  assert.equal(ids.error.textContent, "tunnel_error");
+});
 test("the popup asks to update a helper older than the add-on, while mail still goes", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
   const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));

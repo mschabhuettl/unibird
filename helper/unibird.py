@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MPL-2.0
 """Per-user native host and private tunnel supervisor. No credentials on disk."""
+import collections
 import ctypes
 import datetime
 import fcntl
@@ -148,6 +149,8 @@ class Relay:
     def __init__(self, path, port, session, started, pid, inode):
         self.path, self.port, self.session, self.started, self.inode = path, port, session, started, inode
         self.closed = False
+        # When connections were refused because their other end could not be told: shown in the status.
+        self.refusals = collections.deque(maxlen=1000)
         self.guard = threading.Lock()
         # The proxy's end is seen at once through its process descriptor, not at the next status.
         self.pidfd = os.pidfd_open(pid)
@@ -189,13 +192,20 @@ class Relay:
         deadline = time.monotonic() + .5
         while not (rows := peer_sockets(self.port, local)) and time.monotonic() < deadline:
             time.sleep(.005)
-        # The owner first: inode numbers repeat once their counter wraps, a socket's owner cannot be faked.
-        # A socket without a file (inode 0: queued in the listener, orphaned or closing) shows owner 0 on
-        # kernels before 6.16 or so, and nobody can read from it.
+
+        def own(rows):
+            # The owner first: inode numbers repeat once their counter wraps, a socket's owner cannot be
+            # faked. A socket without a file (inode 0: queued in the listener, orphaned or closing) shows
+            # owner 0 on kernels before 6.16 or so, and nobody can read from it.
+            inodes = {inode for inode, _ in rows}
+            return (bool(rows) and all(row[1] == os.getuid() or row == ("0", 0) for row in rows)
+                    and (inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"}))))
+        # Two reads, the second after the descriptor scan, must each show the own end: a table that
+        # changes while it is read cannot make a foreign row pass.
+        if own(rows) and own(peer_sockets(self.port, local)):
+            return "own"
         others = {row for row in rows if row[1] != os.getuid() and row != ("0", 0)}
         inodes = {inode for inode, _ in rows}
-        if rows and not others and (inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"}))):
-            return "own"
         # Only a socket of someone else closes the relay; an unclear answer refuses this connection. A
         # socket the proxy closed after the first read is held by nobody, but has lost its inode by the
         # read after the descriptor scan: one still there then had its file all along, outside the tunnel.
@@ -241,6 +251,8 @@ class Relay:
             if peer != "own":
                 if peer == "foreign":
                     self.close()
+                else:
+                    self.refusals.append(time.monotonic())
                 return
             upstream.settimeout(None)
             back = threading.Thread(target=copy, args=(upstream, conn), daemon=True)
@@ -402,8 +414,11 @@ class Tunnel:
         ready = running and not starting
         # The port stays for add-ons before the Unix socket; a ready tunnel without a socket has path
         # None, which blocks.
+        # Connections refused in the last ten minutes because their other end could not be told: many of
+        # them may be another program at work, which the add-on then names.
+        refused = sum(time.monotonic() - at < 600 for at in self.relay.refusals) if ready and self.relay is not None else 0
         return {"running": running, "starting": starting, "port": self.port if ready else None,
-                "path": str(self.relay.path) if ready and self.relay is not None else None,
+                "path": str(self.relay.path) if ready and self.relay is not None else None, "refused": refused,
                 "expires": self.expires if ready else None, "missing": missing, "taken": self.taken}
 
     def open_relay(self, pid, inode):
@@ -514,7 +529,7 @@ class Tunnel:
         self.renewed = state["running"] and not foreign
         if foreign:
             # Another profile's tunnel: neither its port nor a way to end or replace it.
-            return {**state, "port": None, "path": None, "expires": None, "foreign": True}
+            return {**state, "port": None, "path": None, "refused": 0, "expires": None, "foreign": True}
         if action == "start":
             state = self.start(message["token"], owner)
             self.renewed = state["running"]

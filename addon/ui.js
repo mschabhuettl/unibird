@@ -25,8 +25,9 @@ async function render(rescan = false) {
     document.getElementById("checked").textContent = t("last_check") + " " + (view.checked ? new Date(view.checked).toLocaleTimeString() : t("never"));
     document.getElementById("expires").textContent = view.key === "connected" ?
       (view.expires ? t("session_until") + " " + new Date(view.expires).toLocaleString() : t("session_unknown")) : "";
+    // Several refused connections may be another program at work on this computer: named, not hidden.
     document.getElementById("error").textContent = view.bypass ? browser.i18n.getMessage("bypassed_help", [view.bypass]) :
-      view.error ? t(view.error) : "";
+      view.error ? t(view.error) : view.refused >= 3 ? browser.i18n.getMessage("refused_connections", [String(view.refused)]) : "";
     const action = document.getElementById("primary");
     // A running tunnel of this profile can always be ended.
     action.dataset.action = view.stopPending || view.running || ["connected", "signing_in"].includes(view.key) ? "disconnect" : "connect";

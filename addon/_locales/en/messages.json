@@ -260,6 +260,14 @@
   "socket_error": {
     "message": "The helper could not set up its private socket, for instance because XDG_RUNTIME_DIR is not set and the path of the home directory is too long or has unusual characters. University mail stays blocked."
   },
+  "refused_connections": {
+    "message": "The helper refused $COUNT$ connections in the last ten minutes because it could not confirm that they reach the tunnel. Another program on this computer may be interfering; mail may fail meanwhile.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
   "helper_where": {
     "message": "UniBird needs its helper program on this computer. It is on the release page, with instructions."
   },

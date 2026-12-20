@@ -1463,6 +1463,12 @@ class RelayTests(unittest.TestCase):
         with patch.object(host, "peer_sockets", side_effect=[{("999999999", uid)}, set()]):
             self.assertEqual(through(path, b"w"), b"")
         self.assertTrue(os.path.exists(path), "an own connection closed meanwhile counted as foreign")
+        self.assertEqual(tunnel.status()["refused"], 2, "refused connections were not counted")
+        # A table that changes between the two reads: the own end in the first, another user's in the
+        # second. Refused, and counted.
+        with patch.object(host, "peer_sockets", side_effect=[{("0", uid)}, {("123456", 65534)}, {("123456", 65534)}]):
+            self.assertEqual(through(path, b"v"), b"", "a row that changed between the reads passed")
+        self.assertEqual(tunnel.status()["refused"], 3)
         # A queued connection as older kernels show it: no inode, owner 0.
         with patch.object(host, "peer_sockets", return_value={("0", 0)}):
             self.assertEqual(through(path, b"q"), b"q", "a queued connection of an older kernel was refused")
@@ -1546,12 +1552,18 @@ class RelayTests(unittest.TestCase):
     def test_a_simultaneous_open_with_a_repeated_inode_number_is_refused_by_the_owner(self):
         self.simultaneous_open(collision=True)
 
-    def simultaneous_open(self, collision):
+    def test_a_simultaneous_open_closed_at_once_leaves_a_socket_nobody_reads(self):
+        """The other user closes its socket right after taking the connection: the other end is then a
+        socket without a file (inode 0), on older kernels with owner 0, which may count as queued. No
+        process can read from it, so nothing reaches the other user."""
+        self.simultaneous_open(collision=False, close_at_once=True)
+
+    def simultaneous_open(self, collision, close_at_once=False):
         if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
             self.skipTest("needs sudo to nobody")
         attacker = textwrap.dedent("""
             import socket, sys, time
-            P = int(sys.argv[1])
+            P, close_at_once = int(sys.argv[1]), sys.argv[2] == "close"
             pool = []
             for _ in range(8):
                 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", P)); pool.append(s)
@@ -1573,7 +1585,10 @@ class RelayTests(unittest.TestCase):
                     if rp == P and f[3] == "02" and f[1] not in seen and lp not in done and pool:
                         done.add(lp); s = pool.pop(); s.settimeout(2)
                         try:
-                            s.connect(("127.0.0.1", lp)); s.setblocking(False); conns.append(s); print("JOINED", lp, flush=True)
+                            s.connect(("127.0.0.1", lp)); print("JOINED", lp, flush=True)
+                            if close_at_once:
+                                s.close(); continue
+                            s.setblocking(False); conns.append(s)
                         except OSError: pass
                 for s in conns:
                     try:
@@ -1598,7 +1613,8 @@ class RelayTests(unittest.TestCase):
                 original = host.session_listens
                 listens = patch.object(host, "session_listens", side_effect=lambda session, started, inodes:
                                        True if inodes != {tunnel.relay.inode} and tunnel.relay else original(session, started, inodes))
-            other = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", attacker, str(tunnel.port)],
+            other = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", attacker, str(tunnel.port),
+                                      "close" if close_at_once else "keep"],
                                      cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
                 self.assertEqual(other.stdout.readline().strip(), "BOUND")
@@ -1622,7 +1638,8 @@ class RelayTests(unittest.TestCase):
             self.assertIn("JOINED", output, "the simultaneous open was not attempted: the test proves nothing")
             self.assertEqual(received, b"", "an answer of the other user came back")
             self.assertNotIn("GOT", output, "the other user received relayed data")
-            self.assertFalse(os.path.exists(path), "the socket stayed after the other end was found foreign")
+            if not close_at_once:
+                self.assertFalse(os.path.exists(path), "the socket stayed after the other end was found foreign")
 
     def test_the_supervisor_removes_sockets_left_by_one_that_ended_hard(self):
         left = self.runtime / "unibird"

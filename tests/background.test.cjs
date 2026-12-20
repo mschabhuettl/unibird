@@ -1588,6 +1588,9 @@ test("a helper with the Unix socket is routed through it; one before it through 
   assert.equal(f.counters.ports.at(-1), path, "the port was used although the helper named its socket");
   assert.equal((await f.listeners.message({ action: "view" })).outdated, false);
   assert.equal((await f.listeners.send({}, { identityId: "uni" })).cancel, undefined);
+  f.setStatus({ running: true, port: 1080, path, refused: 4, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.message({ action: "view" })).refused, 4, "the helper's count of refused connections was not taken over");
   // An older helper: mail goes the way before the socket, and the popup asks to update the helper.
   f.setStatus({ running: true, port: 1080, expires: Date.now() + 100000, missing: [] });
   assert.equal((await f.listeners.message({ action: "refresh" })).key, "connected");
