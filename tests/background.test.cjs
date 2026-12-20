@@ -1612,3 +1612,34 @@ test("a ready tunnel whose helper names no usable socket stays blocked with its 
     assert.equal((await f.listeners.message({ action: "refresh" })).key, "signing_in");
   }
 });
+test("a running tunnel without a usable socket still counts as the profile's own: it is shown, can be ended, and an unwanted one is stopped", async () => {
+  const path = null;
+  // Not wanted, for instance after a restart: the regular check stops it rather than renewing its lease.
+  const f = fixture();
+  await tick();
+  f.setStatus({ running: true, port: 1080, path, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  assert.ok(f.counters.messages.some(message => message.action === "stop"), "the unwanted tunnel was not stopped");
+  // Wanted: blocked with its error, and the window offers ending it.
+  const g = fixture();
+  await tick();
+  await g.requestConnection();
+  g.setStatus({ running: true, port: 1080, path, expires: Date.now() + 100000, missing: [] });
+  assert.equal((await g.listeners.message({ action: "refresh" })).error, "socket_error");
+  assert.equal((await g.listeners.message({ action: "view" })).running, true);
+  // Connecting to such a tunnel ends in the same error and ends the tunnel.
+  const h = fixture();
+  await tick();
+  h.setStatus({ running: true, port: 1080, path, expires: Date.now() + 100000, missing: [] });
+  // The helper ends the tunnel on the stop.
+  const send = h.browser.runtime.sendNativeMessage;
+  h.browser.runtime.sendNativeMessage = async (name, message) => {
+    if (message.action === "stop") h.setStatus({ running: false, port: null, path: null, expires: null, missing: [] });
+    return send(name, message);
+  };
+  await h.listeners.message({ action: "connect" });
+  for (let i = 0; i < 50 && !h.counters.messages.some(message => message.action === "stop"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await h.listeners.message({ action: "view" })).error, "socket_error");
+  assert.ok(h.counters.messages.some(message => message.action === "stop"));
+  assert.ok(!h.counters.ports.some(port => port === null), "no route was set from a missing socket");
+});

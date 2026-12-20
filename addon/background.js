@@ -198,11 +198,12 @@ async function helperStatus() {
   // A starting tunnel runs but has no port yet: its proxy does not listen yet.
   if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
   // A helper before the Unix socket names no path: its port, as before, and a hint to update it. A
-  // newer one routes through its socket only; a ready tunnel without one stays blocked.
+  // newer one routes through its socket only; a ready tunnel without one stays blocked, but counts as
+  // running, so it can still be ended. A file URL reads "." and ".." segments and double slashes
+  // differently: no such path.
   const older = !("path" in response);
-  // A file URL reads "." and ".." segments and double slashes differently: no such path.
-  if (!older && response.running && !response.foreign && !response.starting && !(typeof response.path === "string" &&
-    /^\/[A-Za-z0-9._/-]{1,102}$/.test(response.path) && !/\/\.{0,2}(\/|$)/.test(response.path))) throw new Error("socket_error");
+  const usable = older || !(response.running && !response.foreign && !response.starting) || (typeof response.path === "string" &&
+    /^\/[A-Za-z0-9._/-]{1,102}$/.test(response.path) && !/\/\.{0,2}(\/|$)/.test(response.path));
   // An answer from before a disconnect or another attempt, or from around a stop, says nothing
   // about the tunnel now.
   const accepted = version === generation && quiet && before === stops;
@@ -210,7 +211,7 @@ async function helperStatus() {
     ownTunnel = response.running && !response.foreign;
     outdated = older;
   }
-  return { ...response, route: older ? response.port : response.path, accepted };
+  return { ...response, route: older ? response.port : usable ? response.path : null, socketError: !usable, accepted };
 }
 
 async function refreshOnce() {
@@ -300,6 +301,9 @@ async function refreshOnce() {
         autoRenewals++;
         connect();
       }
+    } else if (response.socketError) {
+      await browser.unibird.setPort(0);
+      state = { key: "error", checked: Date.now(), expires: null, error: "socket_error" };
     } else {
       const fresh = state.key === "connected" && probed.port === response.route && Date.now() - probed.at < PROBE_INTERVAL;
       const reachable = fresh || await probeRoute(response.route);
@@ -313,9 +317,8 @@ async function refreshOnce() {
     if (version !== generation) return state;
     await browser.unibird.setPort(0);
     const transient = error.message === "status_error" || (wantConnection && error.message !== "helper_missing");
-    const lasting = ["unsafe_directory", "socket_error"].includes(error.message);
-    state.key = transient || lasting ? "error" : "helper_missing";
-    state.error = lasting ? error.message : transient ? "status_error" : null;
+    state.key = transient || error.message === "unsafe_directory" ? "error" : "helper_missing";
+    state.error = error.message === "unsafe_directory" ? "unsafe_directory" : transient ? "status_error" : null;
   }
   return state;
 }
@@ -375,6 +378,7 @@ async function connectOnce(version) {
       state = inUse();
       return;
     }
+    if (existing.socketError) throw new Error("socket_error");
     await intent(true);
     stopPending = false;
     expiredNotified = false;
@@ -405,6 +409,7 @@ async function connectOnce(version) {
       }
       if (response.foreign) throw new Error("in_use");
       if (!response.running) throw new Error(response.taken ? "port_taken" : "tunnel_error");
+      if (response.socketError) throw new Error("socket_error");
       if (!response.starting && (!response.expires || response.expires > Date.now()) && await probeRoute(response.route)) {
         if (version !== generation) { await browser.unibird.setPort(0); return; }
         markConnected();
