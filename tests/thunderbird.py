@@ -234,7 +234,9 @@ class Suite:
     def home(self, folder, helper=True):
         home = folder / "home"
         home.mkdir(exist_ok=True)
-        env = dict(os.environ, HOME=str(home), MOZ_CRASHREPORTER_DISABLE="1",
+        # A short private runtime directory, as a desktop session has: the helper's socket goes there.
+        runtime = Path(tempfile.mkdtemp(prefix="unibird-run-"))
+        env = dict(os.environ, HOME=str(home), MOZ_CRASHREPORTER_DISABLE="1", XDG_RUNTIME_DIR=str(runtime),
                    PATH=str(TESTS / "stand-ins") + os.pathsep + os.environ["PATH"],
                    UNIBIRD_FIXTURE_CONFIG=str(self.work / "config.json"))
         if helper:

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 import base64
+import errno
 import fcntl
 import grp
 import hashlib
@@ -1297,12 +1298,12 @@ class OrphanTests(unittest.TestCase):
 
 def echo_openconnect(directory, bind="127.0.0.1"):
     """openconnect stand-in whose proxy echoes every connection on its -D port and passes on the
-    end of the stream, once per direction."""
+    end of the stream, once per direction. Like ocproxy it sets SO_REUSEADDR."""
     proxy_code = ("import socket,sys,threading\n"
                   "def echo(c):\n"
                   " while d:=c.recv(65536): c.sendall(d)\n"
                   " c.shutdown(socket.SHUT_WR); c.close()\n"
-                  f"s=socket.socket(socket.AF_INET6 if ':' in {bind!r} else socket.AF_INET);s.bind(({bind!r},int(sys.argv[1])));s.listen(64)\n"
+                  f"s=socket.socket(socket.AF_INET6 if ':' in {bind!r} else socket.AF_INET);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(({bind!r},int(sys.argv[1])));s.listen(64)\n"
                   "while True: threading.Thread(target=echo,args=(s.accept()[0],),daemon=True).start()\n")
     fake = Path(directory) / "openconnect"
     fake.write_text("#!/usr/bin/python3\nimport sys,subprocess,time\n"
@@ -1495,11 +1496,16 @@ class RelayTests(unittest.TestCase):
         # A path too long for a Unix socket: no socket, so mail stays blocked.
         deep = Path(self.directory.name) / ("d" * 100)
         deep.mkdir(mode=0o700)
-        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(deep)}):
-            tunnel.start(uuid.uuid4().hex)
-            wait_listening(tunnel.port)
-            tunnel.listen_grace = 0
-            self.assertEqual(tunnel.status()["path"], None)
+        # A path a file URL would read differently: no socket either.
+        odd = Path(self.directory.name) / "a%2Fb #c"
+        odd.mkdir(mode=0o700)
+        for runtime in (deep, odd):
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}):
+                tunnel.start(uuid.uuid4().hex)
+                wait_listening(tunnel.port)
+                tunnel.listen_grace = 0
+                self.assertEqual(tunnel.status()["path"], None, runtime)
+                tunnel.stop()
 
     def test_the_supervisor_removes_sockets_left_by_one_that_ended_hard(self):
         left = self.runtime / "unibird"
@@ -1546,9 +1552,64 @@ class KernelBindTests(unittest.TestCase):
                 """)
             result = subprocess.run(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", code],
                                     capture_output=True, text=True, timeout=30, cwd="/")
-            import errno
             self.assertEqual(result.stdout.split("\n")[:4], [f"{address} {errno.EADDRINUSE}" for address in
                                                              ("127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1")], result.stderr)
+
+    def test_a_socket_bound_by_another_user_before_the_listen_never_listens_beside_it(self):
+        """Another user may bind with SO_REUSEADDR before the proxy listens; whichever listens first
+        holds the port, the other's listen fails. The relay's check only takes the proxy's own listener."""
+        if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
+            self.skipTest("needs sudo to nobody")
+        for address, family in [("127.0.0.1", socket.AF_INET), ("0.0.0.0", socket.AF_INET), ("::", socket.AF_INET6),
+                                ("::ffff:127.0.0.1", socket.AF_INET6)]:
+            for first in ("own", "foreign"):
+                with self.subTest(address=address, first=first), socket.socket() as own:
+                    own.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    own.bind(("127.0.0.1", 0))
+                    port = own.getsockname()[1]
+                    code = textwrap.dedent(f"""
+                        import socket, sys
+                        s = socket.socket({int(family)})
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                        try:
+                            s.bind(({address!r}, {port}))
+                            print("bound", flush=True)
+                        except OSError as error:
+                            print("bind", error.errno, flush=True)
+                            sys.exit()
+                        sys.stdin.readline()
+                        try:
+                            s.listen()
+                            print("listening", flush=True)
+                        except OSError as error:
+                            print("listen", error.errno, flush=True)
+                        sys.stdin.readline()
+                        """)
+                    foreign = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", code], cwd="/",
+                                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                    try:
+                        bound = foreign.stdout.readline().split()
+                        if bound[0] == "bind":
+                            # Refused already at the bind: nothing to race.
+                            self.assertEqual(int(bound[1]), errno.EADDRINUSE)
+                            own.listen()
+                            continue
+                        if first == "own":
+                            own.listen()
+                            foreign.stdin.write("\n")
+                            foreign.stdin.flush()
+                            self.assertEqual(foreign.stdout.readline().split(), ["listen", str(errno.EADDRINUSE)],
+                                             "another user listened beside a live listener")
+                        else:
+                            foreign.stdin.write("\n")
+                            foreign.stdin.flush()
+                            self.assertEqual(foreign.stdout.readline().split(), ["listening"])
+                            with self.assertRaises(OSError) as refused:
+                                own.listen()
+                            self.assertEqual(refused.exception.errno, errno.EADDRINUSE)
+                    finally:
+                        foreign.stdin.close()
+                        foreign.wait(10)
 
 
 class NativeLifecycleTests(unittest.TestCase):
