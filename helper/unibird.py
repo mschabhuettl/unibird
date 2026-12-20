@@ -42,7 +42,7 @@ COLLIDING = {"0100007F", "00000000", "0" * 32, "0000000000000000FFFF00000100007F
 
 
 def listening_sockets(port):
-    """One snapshot of the sockets listening on port: inode name to address."""
+    """One snapshot of the sockets listening on port: inode name to address and owner."""
     sockets = {}
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -53,7 +53,7 @@ def listening_sockets(port):
             fields = line.split()
             address, number = fields[1].rsplit(":", 1)
             if fields[3] == "0A" and int(number, 16) == port:
-                sockets[f"socket:[{fields[9]}]"] = address
+                sockets[f"socket:[{fields[9]}]"] = address, int(fields[7])
     return sockets
 
 
@@ -185,7 +185,8 @@ class Relay:
             raise
 
     def owned(self):
-        return (listening_sockets(self.port).get(self.inode) == LOOPBACK
+        # The owner as well: an inode number may repeat once its counter wraps.
+        return (listening_sockets(self.port).get(self.inode) == (LOOPBACK, os.getuid())
                 and session_listens(self.session, self.started, {self.inode}))
 
     def peer(self, local):
@@ -413,7 +414,7 @@ class Tunnel:
                     running = False
                 elif self.relay is None:
                     self.open_relay(*holder)
-            elif COLLIDING & set(sockets.values()):
+            elif COLLIDING & {address for address, _ in sockets.values()}:
                 running = False
                 self.taken = self.listen_grace > 0
             elif self.listen_grace > time.monotonic():
