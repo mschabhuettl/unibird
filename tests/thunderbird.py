@@ -897,9 +897,13 @@ class Suite:
         assert [path for _, path in requests][:2] == ["/updates.json", "/update.xpi"], f"{label}: update server requests: {requests}"
         # While the update waits, the running version's filter stands: nothing goes direct.
         # IMAP: every connection open while it waits, kept from before or new (Thunderbird reuses an open one).
-        ends = {e["connection"]: e["time"] for e in events if e["kind"] == "imap_closed" and e["host"] == UNI}
+        # The proxy's source port names a connection, and may be used again soon after: a connection ends
+        # with the first close of its port after it opened.
+        def ended(start):
+            return min((e["time"] for e in events if e["kind"] == "imap_closed" and e["host"] == UNI
+                        and e["connection"] == start["connection"] and e["time"] >= start["time"]), default=float("inf"))
         held = [e for e in events if e.get("host") == UNI and (
-            (e["kind"] == "imap" and e["time"] < restarted and ends.get(e["connection"], float("inf")) > phases["postponed"])
+            (e["kind"] == "imap" and e["time"] < restarted and ended(e) > phases["postponed"])
             or (e["kind"] == "smtp" and phases["postponed"] <= e["time"] < restarted))]
         assert any(e["kind"] == "imap" and e["time"] >= phases["postponed"] for e in held) and any(e["kind"] == "smtp" for e in held), \
             f"{label}: the accesses while the update waits did not happen: {held}"
@@ -928,9 +932,8 @@ class Suite:
                                  ("removed", "lifecycleComplete", "127.0.0.1")]:
             # Every IMAP connection open in the phase, new or kept from before: Thunderbird reuses
             # an open one, and one left from an earlier phase would go on its old way.
-            ends = {e["connection"]: e["time"] for e in events if e["kind"] == "imap_closed" and e["host"] == UNI}
             alive = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases[end]
-                     and ends.get(e["connection"], float("inf")) > phases[phase] + 0.5]
+                     and ended(e) > phases[phase] + 0.5]
             assert alive and all(e["peer"] == peer for e in alive), (phase, alive)
             # Also every one opened in the phase, however short it lived.
             new = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and phases[phase] <= e["time"] < phases[end]]
