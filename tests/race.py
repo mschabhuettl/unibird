@@ -56,7 +56,12 @@ def main():
                 clients = [threading.Thread(target=client) for _ in range(4)]
                 for thread in clients:
                     thread.start()
-                time.sleep(random.uniform(.05, .3))
+                # The kill comes only once answers come through the tunnel: the race is on the live path.
+                waited = time.monotonic() + 10
+                while not counts["echoed"] and time.monotonic() < waited:
+                    time.sleep(.01)
+                assert counts["echoed"], f"repetition {repetition}: no answer through the tunnel before the kill: {counts}"
+                time.sleep(random.uniform(0, .2))
                 os.kill(proxy_pid(tunnel), signal.SIGKILL)
                 time.sleep(.5)
                 stop.set()

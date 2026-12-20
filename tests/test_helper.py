@@ -569,6 +569,12 @@ class RealProgramsTests(unittest.TestCase):
                     session = tunnel.child.pid
                     tunnel.listen_grace = time.monotonic() - 1
                     self.assertTrue(tunnel.status()["running"], "a healthy real tunnel counted as gone after the grace")
+                    # The real ocproxy behind the helper's socket answers a SOCKS5 greeting through it.
+                    with socket.socket(socket.AF_UNIX) as conn:
+                        conn.settimeout(5)
+                        conn.connect(named_path(tunnel.status))
+                        conn.sendall(b"\x05\x01\x00")
+                        self.assertEqual(conn.recv(2), b"\x05\x00", "the real ocproxy did not answer through the socket")
                     self.assertIsNone(tunnel.child.poll())
                     tunnel.stop()
                     with self.assertRaises(OSError):
@@ -1469,6 +1475,12 @@ class RelayTests(unittest.TestCase):
         with patch.object(host, "peer_sockets", side_effect=[{("0", uid)}, {("123456", 65534)}, {("123456", 65534)}]):
             self.assertEqual(through(path, b"v"), b"", "a row that changed between the reads passed")
         self.assertEqual(tunnel.status()["refused"], 3)
+        # A table that cannot be read or holds a row that cannot be parsed: refused, the socket stays.
+        for failure in (PermissionError("denied"), ValueError("odd row"), IndexError("short row")):
+            with patch.object(host, "peer_sockets", side_effect=failure):
+                self.assertEqual(through(path, b"u"), b"", f"a connection passed after {failure!r}")
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(tunnel.status()["refused"], 6)
         # A queued connection as older kernels show it: no inode, owner 0.
         with patch.object(host, "peer_sockets", return_value={("0", 0)}):
             self.assertEqual(through(path, b"q"), b"q", "a queued connection of an older kernel was refused")
@@ -1552,21 +1564,26 @@ class RelayTests(unittest.TestCase):
     def test_a_simultaneous_open_with_a_repeated_inode_number_is_refused_by_the_owner(self):
         self.simultaneous_open(collision=True)
 
+    def test_a_simultaneous_open_from_an_ipv6_socket_on_the_mapped_address_is_refused(self):
+        """The same from an IPv6 socket bound to ::ffff:127.0.0.1: its row is in the IPv6 table."""
+        self.simultaneous_open(collision=False, mapped=True)
+
     def test_a_simultaneous_open_closed_at_once_leaves_a_socket_nobody_reads(self):
         """The other user closes its socket right after taking the connection: the other end is then a
         socket without a file (inode 0), on older kernels with owner 0, which may count as queued. No
         process can read from it, so nothing reaches the other user."""
         self.simultaneous_open(collision=False, close_at_once=True)
 
-    def simultaneous_open(self, collision, close_at_once=False):
+    def simultaneous_open(self, collision, close_at_once=False, mapped=False):
         if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
             self.skipTest("needs sudo to nobody")
         attacker = textwrap.dedent("""
             import socket, sys, time
-            P, close_at_once = int(sys.argv[1]), sys.argv[2] == "close"
+            P, close_at_once, mapped = int(sys.argv[1]), sys.argv[2] == "close", sys.argv[3] == "mapped"
+            family, host = (socket.AF_INET6, "::ffff:127.0.0.1") if mapped else (socket.AF_INET, "127.0.0.1")
             pool = []
             for _ in range(8):
-                s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", P)); pool.append(s)
+                s = socket.socket(family); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((host, P)); pool.append(s)
             print("BOUND", flush=True)
             sys.stdin.readline()
             fill = []
@@ -1585,7 +1602,7 @@ class RelayTests(unittest.TestCase):
                     if rp == P and f[3] == "02" and f[1] not in seen and lp not in done and pool:
                         done.add(lp); s = pool.pop(); s.settimeout(2)
                         try:
-                            s.connect(("127.0.0.1", lp)); print("JOINED", lp, flush=True)
+                            s.connect((host, lp)); print("JOINED", lp, flush=True)
                             if close_at_once:
                                 s.close(); continue
                             s.setblocking(False); conns.append(s)
@@ -1614,7 +1631,7 @@ class RelayTests(unittest.TestCase):
                 listens = patch.object(host, "session_listens", side_effect=lambda session, started, inodes:
                                        True if inodes != {tunnel.relay.inode} and tunnel.relay else original(session, started, inodes))
             other = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", attacker, str(tunnel.port),
-                                      "close" if close_at_once else "keep"],
+                                      "close" if close_at_once else "keep", "mapped" if mapped else "plain"],
                                      cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
                 self.assertEqual(other.stdout.readline().strip(), "BOUND")

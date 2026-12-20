@@ -104,13 +104,17 @@ def peer_sockets(port, local):
     """Inode number and owner of the sockets at the other end of a loopback connection from local to
     port: the rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table. The
     owner is the user that made the socket; a connection a listener accepts, or still holds in its
-    queue, is its listener's. A set: a table read while it changes may show a row twice."""
+    queue, is its listener's. A set: a table read while it changes may show a row twice. A table that
+    cannot be read, or a row that cannot be parsed, raises; only a missing IPv6 table (IPv6 switched
+    off, so no such socket can exist) is skipped."""
     found = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
             lines = Path(table).read_text().splitlines()[1:]
-        except OSError:
-            continue
+        except FileNotFoundError:
+            if table.endswith("6"):
+                continue
+            raise
         for line in lines:
             fields = line.split()
             (near, near_port), (far, far_port) = (field.rsplit(":", 1) for field in fields[1:3])
@@ -189,6 +193,13 @@ class Relay:
         taken from its queue (no inode) or held by the proxy; "foreign" if a socket no member of the
         tunnel holds; None if it cannot be told, for a connection still being set up or one the proxy
         accepted and closed meanwhile. Waits at most half a second for the row."""
+        try:
+            return self.judge(local)
+        except (OSError, ValueError, IndexError):
+            # A table that cannot be read or parsed tells nothing: this connection is refused.
+            return None
+
+    def judge(self, local):
         deadline = time.monotonic() + .5
         while not (rows := peer_sockets(self.port, local)) and time.monotonic() < deadline:
             time.sleep(.005)
