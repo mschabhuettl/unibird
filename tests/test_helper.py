@@ -1458,6 +1458,10 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(through(path, b"x"), b"")
         self.assertTrue(os.path.exists(path), "an unclear answer closed the socket")
         self.assertEqual(through(path, b"y"), b"y")
+        # A socket the proxy closed between the reads: held by nobody, then gone. Unclear, not foreign.
+        with patch.object(host, "peer_sockets", side_effect=[{"999999999"}, set()]):
+            self.assertEqual(through(path, b"w"), b"")
+        self.assertTrue(os.path.exists(path), "an own connection closed meanwhile counted as foreign")
         with patch.object(host, "peer_sockets", return_value={"999999999"}):
             self.assertEqual(through(path, b"z"), b"")
         self.assertFalse(os.path.exists(path), "a foreign other end left the socket")

@@ -189,9 +189,11 @@ class Relay:
             time.sleep(.005)
         if inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"})):
             return "own"
-        # Only a socket of someone else closes the relay; an unclear answer refuses this connection.
+        # Only a socket of someone else closes the relay; an unclear answer refuses this connection. A
+        # socket the proxy closed after the first read is held by nobody, but has lost its inode by the
+        # read after the descriptor scan: one still there then had its file all along, outside the tunnel.
         held = {inode for inode in inodes - {"0"} if session_listens(self.session, self.started, {f"socket:[{inode}]"})}
-        return "foreign" if inodes - {"0"} - held else None
+        return "foreign" if (inodes - {"0"} - held) & peer_sockets(self.port, local) else None
 
     def watch(self):
         # poll, not select: the helper may have descriptors above 1024.
