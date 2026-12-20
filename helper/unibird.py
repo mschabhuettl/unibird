@@ -135,7 +135,8 @@ class Relay:
                 os.close(fd)
             raise
         os.chmod(path, 0o600)
-        self.listener.listen(16)
+        # A full backlog refuses a non-blocking connect at once instead of making it wait.
+        self.listener.listen(socket.SOMAXCONN)
         threading.Thread(target=self.accept, daemon=True).start()
         threading.Thread(target=self.watch, daemon=True).start()
 
