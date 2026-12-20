@@ -212,10 +212,14 @@ class ProtocolTests(unittest.TestCase):
 
     def test_uninstall_removes_everything_without_starting_a_supervisor(self):
         with tempfile.TemporaryDirectory() as home:
-            env = dict(os.environ, HOME=home)
+            runtime = Path(home) / "run"
+            runtime.mkdir(mode=0o700)
+            env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR=str(runtime))
             subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True)
+            (runtime / "unibird").mkdir(mode=0o700)
+            (runtime / "unibird/tun-0123456789abcdef.sock").touch()
             subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
-            for path in [".local/lib/unibird", ".local/state/unibird", ".mozilla/native-messaging-hosts/at.unibird.vpn.json"]:
+            for path in [".local/lib/unibird", ".local/state/unibird", ".mozilla/native-messaging-hosts/at.unibird.vpn.json", "run/unibird"]:
                 self.assertFalse((Path(home) / path).exists(), path)
             started = []
             for proc in Path("/proc").iterdir():
@@ -1239,7 +1243,7 @@ class OwnerTests(unittest.TestCase):
                     state = {"port": named_port(lambda: tunnel.dispatch({"action": "status", "owner": OWNER}))}
                     leader = tunnel.child.pid
                     seen = tunnel.dispatch({"action": "status", "owner": other})
-                    self.assertEqual((seen["running"], seen["foreign"], seen["port"], seen["expires"]), (True, True, None, None))
+                    self.assertEqual((seen["running"], seen["foreign"], seen["port"], seen["path"], seen["expires"]), (True, True, None, None, None))
                     self.assertFalse(tunnel.renewed)
                     self.assertTrue(tunnel.dispatch({"action": "stop", "owner": other})["foreign"])
                     started = tunnel.dispatch({"action": "start", "token": uuid.uuid4().hex, "owner": other})
@@ -1289,6 +1293,262 @@ class OrphanTests(unittest.TestCase):
                 finally:
                     stranger.kill()
                     stranger.wait()
+
+
+def echo_openconnect(directory, bind="127.0.0.1"):
+    """openconnect stand-in whose proxy echoes every connection on its -D port and passes on the
+    end of the stream, once per direction."""
+    proxy_code = ("import socket,sys,threading\n"
+                  "def echo(c):\n"
+                  " while d:=c.recv(65536): c.sendall(d)\n"
+                  " c.shutdown(socket.SHUT_WR); c.close()\n"
+                  f"s=socket.socket(socket.AF_INET6 if ':' in {bind!r} else socket.AF_INET);s.bind(({bind!r},int(sys.argv[1])));s.listen(64)\n"
+                  "while True: threading.Thread(target=echo,args=(s.accept()[0],),daemon=True).start()\n")
+    fake = Path(directory) / "openconnect"
+    fake.write_text("#!/usr/bin/python3\nimport sys,subprocess,time\n"
+                    "sys.stdin.readline()\n"
+                    "port=__import__('os').environ['UNIBIRD_PORT']\n"
+                    f"proxy=subprocess.Popen([sys.executable,'-c',{proxy_code!r},port],process_group=0)\n"
+                    "time.sleep(120)\n")
+    fake.chmod(0o700)
+    return fake
+
+
+def named_path(ask):
+    for attempt in range(100):
+        state = ask()
+        if state["path"] is not None:
+            return state["path"]
+        time.sleep(.05)
+    raise AssertionError("the helper never named the socket")
+
+
+def through(path, data, timeout=10):
+    """Sends data through the Unix socket, ends the sending direction and returns all that comes back."""
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(timeout)
+        conn.connect(path)
+        def send():
+            try:
+                conn.sendall(data)
+                conn.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        sender = threading.Thread(target=send)
+        sender.start()
+        received = bytearray()
+        try:
+            while part := conn.recv(65536):
+                received += part
+        except ConnectionResetError:
+            pass
+        sender.join()
+        return bytes(received)
+
+
+def proxy_pid(tunnel):
+    return next(pid for pid in host.session_members(tunnel.child.pid, tunnel.started) if pid != tunnel.child.pid)
+
+
+class RelayTests(unittest.TestCase):
+    """The Unix socket in front of the tunnel's proxy."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.runtime = Path(self.directory.name) / "run"
+        self.runtime.mkdir(mode=0o700)
+        environment = patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def tunnel(self, bind="127.0.0.1"):
+        fake = echo_openconnect(self.directory.name, bind)
+        which = patch.object(host.shutil, "which", side_effect=lambda name: str(fake) if name == "openconnect" else "/unused/ocproxy")
+        which.start()
+        self.addCleanup(which.stop)
+        tunnel = host.Tunnel()
+        self.addCleanup(tunnel.stop)
+        tunnel.start(uuid.uuid4().hex)
+        return tunnel
+
+    def test_the_socket_is_private_random_per_start_and_carries_both_directions_with_their_ends(self):
+        tunnel = self.tunnel()
+        path = named_path(tunnel.status)
+        state = tunnel.status()
+        self.assertEqual(state["port"], tunnel.port, "an add-on before the socket loses its port")
+        self.assertEqual(Path(path).parent, self.runtime / "unibird")
+        self.assertRegex(Path(path).name, r"^tun-[0-9a-f]{16}\.sock$")
+        self.assertEqual(stat.S_IMODE((self.runtime / "unibird").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.lstat(path).st_mode), 0o600)
+        self.assertEqual(through(path, b"hello"), b"hello")
+        # Half closed: the answer still comes after this side ended sending.
+        big = os.urandom(24 * 1024 * 1024)
+        self.assertEqual(through(path, big, timeout=60), big, "a large transfer came back changed")
+        tunnel.stop()
+        self.assertFalse(os.path.exists(path), "stop left the socket")
+        tunnel.start(uuid.uuid4().hex)
+        self.assertNotEqual(named_path(tunnel.status), path, "a new tunnel reused the socket name")
+
+    def test_many_connections_at_once_leave_no_thread_or_descriptor_behind(self):
+        tunnel = self.tunnel()
+        path = named_path(tunnel.status)
+        through(path, b"warm")
+        time.sleep(.2)
+        threads, descriptors = threading.active_count(), len(os.listdir("/proc/self/fd"))
+        results = [None] * 40
+        def one(index):
+            results[index] = through(path, bytes([index]) * 100000)
+        workers = [threading.Thread(target=one, args=(index,)) for index in range(40)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(60)
+        self.assertEqual(results, [bytes([index]) * 100000 for index in range(40)])
+        for attempt in range(100):
+            if threading.active_count() <= threads and len(os.listdir("/proc/self/fd")) <= descriptors:
+                break
+            time.sleep(.05)
+        self.assertLessEqual(threading.active_count(), threads, "relay threads were left")
+        self.assertLessEqual(len(os.listdir("/proc/self/fd")), descriptors, "descriptors were left")
+        # A connection whose other side never ends keeps only its own threads, and ends with the tunnel.
+        held = socket.socket(socket.AF_UNIX)
+        held.connect(path)
+        held.sendall(b"x")
+        held.settimeout(5)
+        self.assertEqual(held.recv(1), b"x")
+        tunnel.stop()
+        self.assertEqual(held.recv(1), b"", "a connection outlived the tunnel")
+        held.close()
+
+    def test_the_proxys_end_removes_the_socket_at_once_and_ends_the_tunnel(self):
+        tunnel = self.tunnel()
+        path = named_path(tunnel.status)
+        os.kill(proxy_pid(tunnel), signal.SIGKILL)
+        for attempt in range(40):
+            if not os.path.exists(path):
+                break
+            time.sleep(.025)
+        self.assertFalse(os.path.exists(path), "the socket outlived the proxy by more than a second")
+        with self.assertRaises(OSError):
+            through(path, b"x")
+        self.assertFalse(tunnel.status()["running"])
+
+    def test_a_failed_ownership_check_before_or_after_the_connect_closes_the_connection_and_the_socket(self):
+        for failing in (1, 2):
+            with self.subTest(check=failing):
+                tunnel = self.tunnel()
+                path = named_path(tunnel.status)
+                original, calls = host.Relay.owned, []
+                def owned(relay):
+                    calls.append(1)
+                    return len(calls) != failing and original(relay)
+                with patch.object(host.Relay, "owned", autospec=True, side_effect=owned):
+                    self.assertEqual(through(path, b"secret"), b"", "data passed a failed check")
+                self.assertFalse(os.path.exists(path), "a failed check left the socket")
+                self.assertEqual(tunnel.status()["path"], None)
+                self.assertFalse(tunnel.status()["running"], "a failed check left the tunnel running")
+                tunnel.stop()
+
+    def test_a_proxy_on_another_address_gets_no_socket(self):
+        for bind in ("0.0.0.0", "::"):
+            with self.subTest(bind=bind):
+                tunnel = self.tunnel(bind)
+                wait_listening(tunnel.port)
+                tunnel.listen_grace = 0
+                state = tunnel.status()
+                self.assertEqual((state["running"], state["port"], state["path"]), (True, tunnel.port, None),
+                                 "a proxy off 127.0.0.1 got a socket")
+                self.assertEqual(list((self.runtime / "unibird").glob("*")), [])
+                tunnel.stop()
+
+    def test_a_connection_of_another_user_is_closed_unanswered(self):
+        tunnel = self.tunnel()
+        path = named_path(tunnel.status)
+        uid = os.getuid()
+        with patch.object(host.os, "getuid", return_value=uid + 1):
+            self.assertEqual(through(path, b"x"), b"")
+        self.assertEqual(through(path, b"y"), b"y", "the relay did not survive a refused peer")
+
+    def test_the_directory_falls_back_or_is_refused(self):
+        tunnel = self.tunnel()
+        named_path(tunnel.status)
+        tunnel.stop()
+        home = Path(self.directory.name) / "home"
+        home.mkdir(mode=0o700)
+        with patch.object(host.Path, "home", return_value=home):
+            for runtime in ("", "relative", str(Path(self.directory.name) / "missing")):
+                with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}):
+                    self.assertEqual(host.socket_directory(), home / ".local/state/unibird")
+            self.runtime.chmod(0o755)
+            self.assertEqual(host.socket_directory(), home / ".local/state/unibird", "an open runtime directory was used")
+            self.runtime.chmod(0o700)
+            (self.runtime / "unibird").chmod(0o750)
+            with self.assertRaises(host.UnsafeDirectory):
+                host.socket_directory()
+            (self.runtime / "unibird").rmdir()
+            (self.runtime / "unibird").symlink_to(home)
+            with self.assertRaises(host.UnsafeDirectory):
+                host.socket_directory()
+            (self.runtime / "unibird").unlink()
+            self.assertEqual(host.socket_directory(), self.runtime / "unibird")
+        # A path too long for a Unix socket: no socket, so mail stays blocked.
+        deep = Path(self.directory.name) / ("d" * 100)
+        deep.mkdir(mode=0o700)
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(deep)}):
+            tunnel.start(uuid.uuid4().hex)
+            wait_listening(tunnel.port)
+            tunnel.listen_grace = 0
+            self.assertEqual(tunnel.status()["path"], None)
+
+    def test_the_supervisor_removes_sockets_left_by_one_that_ended_hard(self):
+        left = self.runtime / "unibird"
+        left.mkdir(mode=0o700)
+        (left / "tun-0123456789abcdef.sock").touch()
+        (left / "other").touch()
+        home = Path(self.directory.name) / "home"
+        home.mkdir(mode=0o700)
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(Path(self.directory.name) / "control"))
+        listener.listen()
+        with patch.object(host.Path, "home", return_value=home), patch.object(host, "LEASE", 0):
+            with open(Path(self.directory.name) / "lock", "a+b") as lock:
+                host.serve(listener, lock)
+        self.assertEqual(sorted(path.name for path in left.iterdir()), ["other"])
+
+
+class KernelBindTests(unittest.TestCase):
+    """The ground of the relay's check: while a socket listens on 127.0.0.1, another user binds no
+    socket that covers it, with SO_REUSEADDR and SO_REUSEPORT on both sides."""
+
+    def test_a_live_listener_blocks_every_covering_bind_of_another_user(self):
+        if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
+            self.skipTest("needs sudo to nobody")
+        with socket.socket() as listener:
+            for option in (socket.SO_REUSEADDR, socket.SO_REUSEPORT):
+                listener.setsockopt(socket.SOL_SOCKET, option, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            code = textwrap.dedent(f"""
+                import socket
+                for family, address in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"),
+                                        (socket.AF_INET6, "::"), (socket.AF_INET6, "::ffff:127.0.0.1")]:
+                    s = socket.socket(family)
+                    for option in (socket.SO_REUSEADDR, socket.SO_REUSEPORT):
+                        s.setsockopt(socket.SOL_SOCKET, option, 1)
+                    try:
+                        s.bind((address, {port}))
+                        s.listen()
+                        print(address, "bound")
+                    except OSError as error:
+                        print(address, error.errno)
+                """)
+            result = subprocess.run(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", code],
+                                    capture_output=True, text=True, timeout=30, cwd="/")
+            import errno
+            self.assertEqual(result.stdout.split("\n")[:4], [f"{address} {errno.EADDRINUSE}" for address in
+                                                             ("127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1")], result.stderr)
 
 
 class NativeLifecycleTests(unittest.TestCase):

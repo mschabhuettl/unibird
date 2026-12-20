@@ -10,6 +10,8 @@ import os
 import pwd
 from pathlib import Path
 import re
+import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -66,18 +68,138 @@ def session_members(session, started):
     return members
 
 
-def session_listens(session, started, inodes):
-    """True if a listening socket among inodes belongs to a process of the tunnel's session.
-    A socket's descriptor exists before it listens, so a socket seen listening is found."""
+def session_holder(session, started, inodes):
+    """PID and inode name of a process of the tunnel's session that holds a listening socket among
+    inodes, or None. A socket's descriptor exists before it listens, so a socket seen listening is found."""
     if not inodes:
-        return False
+        return None
     for pid in session_members(session, started):
         try:
-            if any(os.readlink(fd) in inodes for fd in Path(f"/proc/{pid}/fd").iterdir()):
-                return True
+            for fd in Path(f"/proc/{pid}/fd").iterdir():
+                inode = os.readlink(fd)
+                if inode in inodes:
+                    return pid, inode
         except OSError:
             continue
-    return False
+    return None
+
+
+def session_listens(session, started, inodes):
+    """True if a listening socket among inodes belongs to a process of the tunnel's session."""
+    return session_holder(session, started, inodes) is not None
+
+
+# 127.0.0.1 as /proc/net/tcp writes it; the IPv6 table writes 32 digits.
+LOOPBACK = "0100007F"
+# Longest path a Unix socket address holds, without the closing zero byte.
+SOCKET_PATH_MAX = 107
+
+
+def copy(source, target):
+    """Copies one direction until it ends and passes the end on; a reset ends both directions."""
+    try:
+        while data := source.recv(65536):
+            target.sendall(data)
+        target.shutdown(socket.SHUT_WR)
+    except OSError:
+        for end in (source, target):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+class Relay:
+    """The tunnel proxy's SOCKS port behind a Unix socket only this user can reach; Thunderbird never
+    addresses the TCP port. A connection is passed on only if the tunnel's own proxy holds the
+    listener on 127.0.0.1 before and after the connect to it: while a socket listens there, no
+    other socket covering 127.0.0.1 can be bound, SO_REUSEADDR or not, and SO_REUSEPORT joins only
+    sockets of the same user. So the same listener over the whole connect means no other user's
+    socket took the connection. A failed check closes and removes the Unix socket."""
+
+    def __init__(self, path, port, session, started, pid, inode):
+        self.path, self.port, self.session, self.started, self.inode = path, port, session, started, inode
+        self.closed = False
+        self.guard = threading.Lock()
+        # The proxy's end is seen at once through its process descriptor, not at the next status.
+        self.pidfd = os.pidfd_open(pid)
+        self.wake = os.pipe()
+        try:
+            # The PID may have been reused before the descriptor was taken: it must still hold the listener.
+            if not (self.owned() and inode in (os.readlink(fd) for fd in Path(f"/proc/{pid}/fd").iterdir())):
+                raise OSError("proxy_ended")
+            self.listener = socket.socket(socket.AF_UNIX)
+            self.listener.bind(str(path))
+        except BaseException:
+            for fd in (self.pidfd, *self.wake):
+                os.close(fd)
+            raise
+        os.chmod(path, 0o600)
+        self.listener.listen(16)
+        threading.Thread(target=self.accept, daemon=True).start()
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def owned(self):
+        return (listening_sockets(self.port).get(self.inode) == LOOPBACK
+                and session_listens(self.session, self.started, {self.inode}))
+
+    def watch(self):
+        select.select([self.pidfd, self.wake[0]], [], [])
+        self.close()
+        for fd in (self.pidfd, *self.wake):
+            os.close(fd)
+
+    def accept(self):
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.forward, args=(conn,), daemon=True).start()
+
+    def forward(self, conn):
+        upstream = socket.socket()
+        try:
+            # Only this user, besides the private directory.
+            if struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != os.getuid():
+                return
+            if not self.owned():
+                self.close()
+                return
+            upstream.settimeout(10)
+            try:
+                upstream.connect(("127.0.0.1", self.port))
+            except OSError:
+                if not self.owned():
+                    self.close()
+                return
+            if not self.owned():
+                self.close()
+                return
+            upstream.settimeout(None)
+            back = threading.Thread(target=copy, args=(upstream, conn), daemon=True)
+            back.start()
+            copy(conn, upstream)
+            back.join()
+        except OSError:
+            pass
+        finally:
+            upstream.close()
+            conn.close()
+
+    def close(self):
+        with self.guard:
+            if self.closed:
+                return
+            self.closed = True
+        self.path.unlink(missing_ok=True)
+        # A shutdown wakes the accepting thread; a close alone would not.
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.listener.close()
+        os.write(self.wake[1], b"x")
 
 
 def end_session(session, started, leader=None):
@@ -173,6 +295,8 @@ class Tunnel:
         self.renewed = False
         # Set when the last start ended because another process held the reserved port.
         self.taken = False
+        # The Unix socket in front of the proxy, made once the proxy listens.
+        self.relay = None
 
     def status(self):
         missing = []
@@ -191,8 +315,14 @@ class Tunnel:
         starting = False
         if running:
             sockets = listening_sockets(self.port)
-            if session_listens(self.child.pid, self.started, set(sockets)):
+            holder = session_holder(self.child.pid, self.started, set(sockets))
+            if holder is not None:
                 self.listen_grace = 0
+                # A relay that closed, by a failed check or the proxy's end, ends the tunnel.
+                if self.relay is not None and self.relay.closed:
+                    running = False
+                elif self.relay is None:
+                    self.open_relay(*holder)
             elif COLLIDING & set(sockets.values()):
                 running = False
                 self.taken = self.listen_grace > 0
@@ -203,8 +333,21 @@ class Tunnel:
         if self.child is not None and not running:
             self.stop()
         ready = running and not starting
+        # The port stays for add-ons before the Unix socket; a ready tunnel without a socket has path
+        # None, which blocks.
         return {"running": running, "starting": starting, "port": self.port if ready else None,
+                "path": str(self.relay.path) if ready and self.relay is not None else None,
                 "expires": self.expires if ready else None, "missing": missing, "taken": self.taken}
+
+    def open_relay(self, pid, inode):
+        """A Unix socket under a new random name for this tunnel; on any failure none, tried again at the next status."""
+        try:
+            path = socket_directory() / f"tun-{secrets.token_hex(8)}.sock"
+            if len(os.fsencode(path)) > SOCKET_PATH_MAX:
+                raise OSError("socket_path")
+            self.relay = Relay(path, self.port, self.child.pid, self.started, pid, inode)
+        except (OSError, UnsafeDirectory):
+            self.relay = None
 
     def consume_output(self, child):
         # Only a parsed timestamp is retained. Arbitrary child output is discarded.
@@ -255,6 +398,9 @@ class Tunnel:
         return self.status()
 
     def stop(self):
+        if self.relay is not None:
+            self.relay.close()
+            self.relay = None
         child = self.child
         if child is not None:
             # The proxy may outlive its leader or ignore SIGTERM.
@@ -266,7 +412,7 @@ class Tunnel:
             if self.record is not None and self.record.exists() and self.record.read_text() == f"{child.pid} {self.started}":
                 self.record.unlink()
         self.port = self.expires = None
-        return {"running": False, "starting": False, "port": None, "expires": None, "missing": []}
+        return {"running": False, "starting": False, "port": None, "path": None, "expires": None, "missing": []}
 
     def reap(self):
         if self.record is None:
@@ -299,7 +445,7 @@ class Tunnel:
         self.renewed = state["running"] and not foreign
         if foreign:
             # Another profile's tunnel: neither its port nor a way to end or replace it.
-            return {**state, "port": None, "expires": None, "foreign": True}
+            return {**state, "port": None, "path": None, "expires": None, "foreign": True}
         if action == "start":
             state = self.start(message["token"], owner)
             self.renewed = state["running"]
@@ -364,12 +510,44 @@ def state_directory():
     return private_directory(Path.home() / ".local/state/unibird")
 
 
+def socket_directory():
+    """unibird in XDG_RUNTIME_DIR, when that is a directory of this user's alone, else the state
+    directory. The unibird directory must be this user's, not a link, and closed to others."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    try:
+        info = os.lstat(runtime) if os.path.isabs(runtime) else None
+    except OSError:
+        info = None
+    if info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return state_directory()
+    directory = Path(runtime) / "unibird"
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise UnsafeDirectory(str(directory))
+    return directory
+
+
+def clean_sockets():
+    """Removes the Unix sockets of supervisors that ended hard: nobody listens on them any more."""
+    for find in (state_directory, socket_directory):
+        try:
+            for path in find().glob("tun-*.sock"):
+                path.unlink(missing_ok=True)
+        except (OSError, UnsafeDirectory):
+            pass
+
+
 def serve(listener, lock, record=None):
     """lock is this supervisor's own open file of the supervisor lock. Clean-up at the start
     and at the end runs under it, so an old and a new supervisor never clean up at once."""
     tunnel = Tunnel(record)
     fcntl.flock(lock, fcntl.LOCK_EX)
     tunnel.reap()
+    clean_sockets()
     fcntl.flock(lock, fcntl.LOCK_UN)
     signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(0))
     listener.settimeout(TICK)
