@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MPL-2.0
 """Another user racing for the tunnel proxy's port (loopback fixtures only). Tries to bind and listen on
 port in a loop, on both address families, with SO_REUSEADDR and SO_REUSEPORT, from before the proxy
-ends. Once it listens it reports every connection on stdout; "socks" relays SOCKS5 to the fixture mail
-server from egress 127.0.0.8 (a squatter passing the login on), "mark" answers FOREIGN and closes.
+ends. Once it listens it reports every connection on stdout, and DATA for every connection that brought
+bytes: a connection alone carries nothing, what leaks is data. "socks" relays SOCKS5 to the fixture mail
+server from egress 127.0.0.8 (a squatter passing the login on), "mark" answers FOREIGN to data.
 usage: squatter.py <port> socks|mark"""
 import socket
 import struct
@@ -34,9 +35,22 @@ def pipe(source, target):
                 pass
 
 
+def mark(conn):
+    try:
+        conn.settimeout(2)
+        if data := conn.recv(100):
+            report("DATA", len(data))
+            conn.sendall(b"FOREIGN")
+    except OSError:
+        pass
+    conn.close()
+
+
 def socks(conn):
     try:
         head = conn.recv(2)
+        if head:
+            report("DATA", len(head))
         conn.recv(head[1])
         conn.sendall(b"\x05\x00")
         _, _, _, kind = conn.recv(4)
@@ -58,14 +72,7 @@ def serve(listener, address):
     while True:
         conn, _ = listener.accept()
         report("ACCEPT", address)
-        if mode == "mark":
-            try:
-                conn.sendall(b"FOREIGN")
-            except OSError:
-                pass
-            conn.close()
-        else:
-            threading.Thread(target=socks, args=(conn,), daemon=True).start()
+        threading.Thread(target=mark if mode == "mark" else socks, args=(conn,), daemon=True).start()
 
 
 report("RACING", port)

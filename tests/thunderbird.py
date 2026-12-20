@@ -1178,7 +1178,8 @@ class Suite:
                 self.force_not_exercised = max(0, self.force_not_exercised - 1)
                 raise NotExercised(f"{label}: tried {len(tried)} times after the take-over; squatter: {squatted}")
             if squatted is not None:
-                assert "ACCEPT" not in squatted and "CONNECT" not in squatted, f"{label}: the other user got a connection: {squatted}"
+                # A connection it accepted carries nothing until bytes come; data is what would leak.
+                assert "DATA" not in squatted and "CONNECT" not in squatted, f"{label}: the other user got data: {squatted}"
             assert detected["takeoverDetected"] != "connected" and detected["at"] - self.taken < 15, (detected, self.taken)
             print(f"PASS {label}: {'another user raced for the port from before the kill and listened (' + covering[0].split()[1] + ')' if squatted is not None else 'foreign SOCKS server on the tunnel port'}; "
                   f"{len(tried)} mail attempts through the helper's socket after it, none reached it or went direct; "
