@@ -1454,15 +1454,16 @@ class RelayTests(unittest.TestCase):
     def test_an_other_end_that_cannot_be_told_refuses_only_that_connection(self):
         tunnel = self.tunnel()
         path = named_path(tunnel.status)
+        uid = os.getuid()
         with patch.object(host, "peer_sockets", return_value=set()):
             self.assertEqual(through(path, b"x"), b"")
         self.assertTrue(os.path.exists(path), "an unclear answer closed the socket")
         self.assertEqual(through(path, b"y"), b"y")
         # A socket the proxy closed between the reads: held by nobody, then gone. Unclear, not foreign.
-        with patch.object(host, "peer_sockets", side_effect=[{"999999999"}, set()]):
+        with patch.object(host, "peer_sockets", side_effect=[{("999999999", uid)}, set()]):
             self.assertEqual(through(path, b"w"), b"")
         self.assertTrue(os.path.exists(path), "an own connection closed meanwhile counted as foreign")
-        with patch.object(host, "peer_sockets", return_value={"999999999"}):
+        with patch.object(host, "peer_sockets", return_value={("999999999", uid)}):
             self.assertEqual(through(path, b"z"), b"")
         self.assertFalse(os.path.exists(path), "a foreign other end left the socket")
 
@@ -1535,7 +1536,14 @@ class RelayTests(unittest.TestCase):
     def test_a_socket_another_user_bound_before_the_listen_cannot_take_a_connection_by_simultaneous_open(self):
         """Another user binds the port with SO_REUSEADDR before the proxy listens, then connects that socket
         to the relay's source port while the relay connects: a simultaneous open, with the proxy's listener
-        untouched. The proxy does not accept, so the window is wide. Nothing may be passed on."""
+        untouched. The proxy does not accept, so the window is wide. Nothing may be passed on, also when
+        the other user's inode number equals one the proxy holds, as after the counter wrapped."""
+        self.simultaneous_open(collision=False)
+
+    def test_a_simultaneous_open_with_a_repeated_inode_number_is_refused_by_the_owner(self):
+        self.simultaneous_open(collision=True)
+
+    def simultaneous_open(self, collision):
         if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
             self.skipTest("needs sudo to nobody")
         attacker = textwrap.dedent("""
@@ -1582,6 +1590,11 @@ class RelayTests(unittest.TestCase):
             tunnel = host.Tunnel()
             self.addCleanup(tunnel.stop)
             tunnel.start(uuid.uuid4().hex)
+            if collision:
+                # Every inode counts as held by the proxy: only the owner tells the sockets apart.
+                original = host.session_listens
+                listens = patch.object(host, "session_listens", side_effect=lambda session, started, inodes:
+                                       True if inodes != {tunnel.relay.inode} and tunnel.relay else original(session, started, inodes))
             other = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", attacker, str(tunnel.port)],
                                      cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
@@ -1590,7 +1603,13 @@ class RelayTests(unittest.TestCase):
                 other.stdin.write("\n")
                 other.stdin.flush()
                 self.assertEqual(other.stdout.readline().strip(), "READY")
-                received = through(path, b"\x05\x01\x00 login data", timeout=15)
+                if collision:
+                    listens.start()
+                try:
+                    received = through(path, b"\x05\x01\x00 login data", timeout=15)
+                finally:
+                    if collision:
+                        listens.stop()
                 other.wait(25)
                 output = other.stdout.read()
             finally:

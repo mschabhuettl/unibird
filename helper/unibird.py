@@ -100,9 +100,10 @@ LOOPBACKS = {LOOPBACK, "0000000000000000FFFF00000100007F"}
 
 
 def peer_sockets(port, local):
-    """Inode numbers of the sockets at the other end of a loopback connection from local to port: the
-    rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table. A set: a table
-    read while it changes may show a row twice."""
+    """Inode number and owner of the sockets at the other end of a loopback connection from local to
+    port: the rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table. The
+    owner is the user that made the socket; a connection a listener accepts, or still holds in its
+    queue, is its listener's. A set: a table read while it changes may show a row twice."""
     found = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -113,7 +114,7 @@ def peer_sockets(port, local):
             fields = line.split()
             (near, near_port), (far, far_port) = (field.rsplit(":", 1) for field in fields[1:3])
             if near in LOOPBACKS and far in LOOPBACKS and int(near_port, 16) == port and int(far_port, 16) == local:
-                found.add(fields[9])
+                found.add((fields[9], int(fields[7])))
     return found
 # A socket path the add-on takes into a file URL unchanged: at most the 103 bytes Thunderbird's network
 # address holds for a Unix socket, without characters a URL would read differently.
@@ -141,7 +142,8 @@ class Relay:
     listener's: while a socket listens there, no other socket covering 127.0.0.1 can be bound or
     listen, SO_REUSEADDR or not, and SO_REUSEPORT joins only sockets of the same user. A socket bound
     before the listen can still take the connect by a simultaneous open, with the listener untouched;
-    the check of the other end refuses it. A failed check closes and removes the Unix socket."""
+    the check of the other end, by its owner and its inode, refuses it. A check that finds a socket of
+    someone else closes and removes the Unix socket."""
 
     def __init__(self, path, port, session, started, pid, inode):
         self.path, self.port, self.session, self.started, self.inode = path, port, session, started, inode
@@ -185,15 +187,19 @@ class Relay:
         tunnel holds; None if it cannot be told, for a connection still being set up or one the proxy
         accepted and closed meanwhile. Waits at most half a second for the row."""
         deadline = time.monotonic() + .5
-        while not (inodes := peer_sockets(self.port, local)) and time.monotonic() < deadline:
+        while not (rows := peer_sockets(self.port, local)) and time.monotonic() < deadline:
             time.sleep(.005)
-        if inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"})):
+        # The owner first: inode numbers repeat once their counter wraps, a socket's owner cannot be faked.
+        others = {row for row in rows if row[1] != os.getuid()}
+        inodes = {inode for inode, _ in rows}
+        if rows and not others and (inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"}))):
             return "own"
         # Only a socket of someone else closes the relay; an unclear answer refuses this connection. A
         # socket the proxy closed after the first read is held by nobody, but has lost its inode by the
         # read after the descriptor scan: one still there then had its file all along, outside the tunnel.
         held = {inode for inode in inodes - {"0"} if session_listens(self.session, self.started, {f"socket:[{inode}]"})}
-        return "foreign" if (inodes - {"0"} - held) & peer_sockets(self.port, local) else None
+        unheld = {row for row in rows if row[0] not in held | {"0"}}
+        return "foreign" if (others | unheld) & peer_sockets(self.port, local) else None
 
     def watch(self):
         # poll, not select: the helper may have descriptors above 1024.
