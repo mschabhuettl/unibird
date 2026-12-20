@@ -16,6 +16,16 @@ async function loginWindowOpen() {
 
 (async () => {
   await pause(1000);
+  if (FIXTURE.expect === "restart" && (await browser.unibird.testPrefs(["unibird.fixture.restarted"]))["unibird.fixture.restarted"]) {
+    // Thunderbird started again while the tunnel stayed up: the session is taken over, not started anew.
+    await waitFor(() => state.key === "connected", "adopted session", 60);
+    log({ adopted: true });
+    await browser.unibird.testBiff();
+    await pause(4000);
+    await handleMessage({ action: "disconnect" });
+    log({ autoComplete: true });
+    return;
+  }
   await handleMessage({ action: "choose", accountId: "account1", enabled: true });
   await browser.unibird.testAddLogin(await (await fetch(UNIVERSITY.loginOrigin + "/fixture-password", { cache: "no-store" })).text());
   log({ storedPassword: Boolean(await browser.unibird.password()) });
@@ -34,13 +44,19 @@ async function loginWindowOpen() {
     await browser.storage.local.set({ autoLogin: true, twofa: { base: FIXTURE.twofa.base, id: FIXTURE.twofa.id } });
   }
   connect();
-  if (FIXTURE.expect === "quit") {
+  if (FIXTURE.expect === "quit" || FIXTURE.expect === "restart") {
     await waitFor(() => state.key === "connected", "automatic sign-in", 90);
+    if (FIXTURE.expect === "restart") {
+      await browser.unibird.testBiff();
+      await pause(3000);
+    }
     log({ autoConnected: true });
     return;
   }
   if (FIXTURE.expect === "takeover") {
     await waitFor(() => state.key === "connected", "automatic sign-in", 90);
+    // A helper before the Unix socket: mail goes through its port, and the popup asks to update it.
+    log({ outdated: (await handleMessage({ action: "view" })).outdated });
     log({ autoConnected: true });
     // The test runner now puts a foreign SOCKS server on the tunnel port. Mail is fetched
     // every two seconds meanwhile, to show what goes through it before UniBird notices.

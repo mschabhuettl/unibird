@@ -231,7 +231,16 @@ class Suite:
                        check=True, capture_output=True)
         return folder, profile
 
-    def home(self, folder, helper=True):
+    def release_tree(self, release):
+        """The repository at a release tag, unpacked once: its helper, add-on and tests."""
+        tree = self.work / f"tree-{release}"
+        if not tree.exists():
+            tree.mkdir()
+            archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", f"v{release}"])
+            subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
+        return tree
+
+    def home(self, folder, helper=True, release=None):
         home = folder / "home"
         home.mkdir(exist_ok=True)
         # A short private runtime directory, as a desktop session has: the helper's socket goes there.
@@ -240,7 +249,8 @@ class Suite:
                    PATH=str(TESTS / "stand-ins") + os.pathsep + os.environ["PATH"],
                    UNIBIRD_FIXTURE_CONFIG=str(self.work / "config.json"))
         if helper:
-            subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True)
+            source = self.release_tree(release) if release else ROOT
+            subprocess.run([sys.executable, source / "helper/install.py"], env=env, check=True, capture_output=True)
         return env
 
     def mark(self):
@@ -284,6 +294,19 @@ class Suite:
             if line.startswith("UNIBIRD_TEST "):
                 records.append(json.loads(line.split(" ", 1)[1]))
         return records
+
+    @staticmethod
+    def routes(output):
+        """(time, route) of each decision for the mapped host: the helper's socket path, its port, or 0."""
+        return [(float(line.split()[1]), line.rsplit(" -> ", 1)[1]) for line in output.splitlines() if line.startswith("UNIBIRD_FILTER ")]
+
+    def through_socket(self, output, env, label):
+        """Every route the filter took was the helper's socket in the private runtime directory."""
+        used = {route for _, route in self.routes(output) if route != "0"}
+        prefix = env["XDG_RUNTIME_DIR"] + "/unibird/tun-"
+        assert used and all(re.fullmatch(re.escape(prefix) + "[0-9a-f]{16}\\.sock", route) for route in used), \
+            f"{label}: mail was not routed through the helper's socket: {used}"
+        return used
 
     @staticmethod
     def times(output, prefix):
@@ -924,8 +947,9 @@ class Suite:
               " stored mapping and 2FAuth token kept on disable, both gone after removal", flush=True)
 
     # ----- lines 5 to 9: product flows ------------------------------------------------
-    def product(self, binary, version, mode="product", gateway=None, expect=None, source="twofa", attempt=1):
+    def product(self, binary, version, mode="product", gateway=None, expect=None, source="twofa", attempt=1, release=None, race=False):
         label = f"{version}-{mode}" + ("-local" if source == "local" else "") + (f"-{expect}" if expect and expect != "connected" else "")
+        label += ("-race" if race else "") + (f"-helper{release}" if release else "")
         # A repeated run gets its own profile, log and name.
         label += f"-attempt{attempt}" if attempt > 1 else ""
         folder, profile = self.profile(label)
@@ -933,7 +957,7 @@ class Suite:
         self.package(profile / f"extensions/{ADDON_ID}.xpi", "auto" if mode == "auto" else "product", {"twofa": twofa, "expect": expect, "source": source})
         if mode == "product":
             self.foreign_package(profile / "extensions/foreign@fixture.test.xpi")
-        env = self.home(folder)
+        env = self.home(folder, release=release)
         (self.work / "gateway-mode.json").write_text(json.dumps({"run": label, **(gateway or {})}))
         end = Path(self.config["end_session"])
         end.unlink(missing_ok=True)
@@ -944,7 +968,7 @@ class Suite:
                     ('"ended":', lambda: end.unlink(missing_ok=True))]
         foreign = []
         if expect == "takeover":
-            triggers = [('"autoConnected":true', ps), ('"autoConnected":true', lambda: foreign.append(self.takeover()))]
+            triggers = [('"autoConnected":true', ps), ('"autoConnected":true', lambda: foreign.append(self.race() if race else self.takeover()))]
         if expect == "quit":
             triggers = []
         done = ['"productComplete":true', '"autoComplete":true']
@@ -978,24 +1002,74 @@ class Suite:
             print(f"PASS {label}: Thunderbird quit with the tunnel up; the helper ended the tunnel after "
                   f"{ended[0] - quit_at:.0f} s (grace 90 s for a restart)", flush=True)
             return
+        squatted = ""
         for process in foreign:
+            # sudo passes the signal on to a squatter of another user.
             process.terminate()
+            squatted += (process.communicate()[0] or "") if race else ""
             process.wait()
         subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
         end.unlink(missing_ok=True)
         events = self.events(since)
         records = self.records(output)
-        # Through the foreign server (egress 127.0.0.8) is counted in the take-over check itself.
-        uni, _ = self.common(output, events, label, egress=("127.0.0.9", "127.0.0.8") if expect == "takeover" else ("127.0.0.9",))
+        # Through the foreign server (egress 127.0.0.8): counted in the take-over check itself with a helper
+        # before the socket, the control; with this helper none may come.
+        uni, _ = self.common(output, events, label, egress=("127.0.0.9", "127.0.0.8") if expect == "takeover" and release else ("127.0.0.9",))
         count = lambda kind: sum(e["kind"] == kind for e in events)
         assert not [e for e in events if e["kind"] == "gateway_failure"], [e for e in events if e["kind"] == "gateway_failure"]
         # Runs that reach a connection must have had the process list taken.
         assert processes or count("openconnect_start") == 0, f"{label}: the process list was never taken while connected"
         self.secrets_absent(folder, processes, label)
+        if release:
+            used = {route for _, route in self.routes(output) if route != "0"}
+            assert used and all(route.isdigit() for route in used), f"{label}: a helper before the socket was not used by its port: {used}"
+        elif count("openconnect_start"):
+            self.through_socket(output, env, label)
         if mode == "product":
             self.check_product(output, events, records, count, label)
         else:
-            self.check_auto(output, events, records, count, label, expect, source)
+            self.check_auto(output, events, records, count, label, expect, source, release, squatted if race else None)
+
+    def adopt(self, binary, version):
+        """Thunderbird quits with the tunnel up and starts again within the grace: the running session and
+        its socket are taken over, and mail goes through it, without a new sign-in."""
+        label = f"{version}-auto-restart"
+        folder, profile = self.profile(label)
+        twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "auto", {"twofa": twofa, "expect": "restart", "source": "twofa"})
+        env = self.home(folder)
+        (self.work / "gateway-mode.json").write_text(json.dumps({"run": label, "refuse": "none"}))
+        since = self.mark()
+        first = self.launch(binary, profile, folder / "thunderbird-0.log", env, 240, done=['"autoConnected":true'])
+        (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "unibird.fixture.restarted": True}))
+        restarted = self.mark()
+        second = self.launch(binary, profile, folder / "thunderbird-1.log", env, 120, done=['"autoComplete":true'])
+        subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
+        events = self.events(since)
+        self.common(first, events, f"{label}-0")
+        self.common(second, events, f"{label}-1")
+        assert {"adopted": True} in self.records(second), f"{label}: the running session was not taken over"
+        starts = [e for e in events if e["kind"] == "openconnect_start"]
+        assert len(starts) == 1, f"{label}: the restart started another tunnel: {starts}"
+        before, after = self.through_socket(first, env, f"{label}-0"), self.through_socket(second, env, f"{label}-1")
+        assert before == after, f"{label}: another socket after the restart: {before} {after}"
+        fetched = [e for e in self.events(restarted) if e["kind"] == "imap" and e["host"] == UNI]
+        assert fetched and all(e["peer"] == "127.0.0.9" for e in fetched), f"{label}: no mail through the tunnel after the restart: {fetched}"
+        print(f"PASS {label}: Thunderbird quit with the tunnel up and started again; the session was taken over without a new "
+              f"sign-in, mail went through the same socket ({len(fetched)} IMAP connections through the tunnel)", flush=True)
+
+    def oldaddon(self, binary, version, release="0.1.2"):
+        """The add-on of a released version with this helper, as after installing only the new helper:
+        that version's own automatic sign-in run, with its helper swapped for this one."""
+        tree = self.release_tree(release)
+        shutil.rmtree(tree / "helper")
+        shutil.copytree(ROOT / "helper", tree / "helper")
+        result = subprocess.run([sys.executable, tree / "tests/thunderbird.py", "--binary", str(binary), "--only", "auto",
+                                 "--work", str(self.work)], capture_output=True, text=True)
+        passed = [line for line in result.stdout.splitlines() if line.startswith("PASS ")]
+        shutil.rmtree(tree)
+        assert result.returncode == 0 and passed, f"{version}-oldaddon: the {release} add-on failed with this helper:\n{result.stdout}\n{result.stderr[-3000:]}"
+        print(f"PASS {version}-addon{release}-with-this-helper: {passed[0].split(': ', 1)[1]}", flush=True)
 
     def check_product(self, output, events, records, count, label):
         assert "productComplete" in output, f"{label}: product flow did not finish"
@@ -1065,9 +1139,53 @@ class Suite:
         self.taken = time.time()
         return process
 
-    def check_auto(self, output, events, records, count, label, expect, source):
+    def race(self):
+        """Another user (nobody) races for the tunnel proxy's port from before its end, on both address
+        families with SO_REUSEADDR and SO_REUSEPORT, and passes what it gets on to the mail server."""
+        port = next(int(args[3]) for args in self.proxy_stand_ins())
+        process = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", (TESTS / "squatter.py").read_text(), str(port), "socks"],
+                                   cwd="/", stdout=subprocess.PIPE, text=True)
+        assert process.stdout.readline().startswith("RACING"), "the squatter did not start"
+        time.sleep(1)
+        for pid, args in self.proxy_stand_ins(with_pid=True):
+            os.kill(pid, signal.SIGKILL)
+        self.taken = time.time()
+        return process
+
+    @staticmethod
+    def proxy_stand_ins(with_pid=False):
+        found = []
+        for proc in Path("/proc").iterdir():
+            try:
+                args = (proc / "cmdline").read_bytes().split(b"\0")[:-1]
+            except OSError:
+                continue
+            if len(args) == 4 and args[1].endswith(b"fake_services.py"):
+                found.append((int(proc.name), args) if with_pid else args)
+        assert found, "tunnel proxy stand-in not found"
+        return found
+
+    def check_auto(self, output, events, records, count, label, expect, source, release=None, squatted=None):
         assert "autoComplete" in output, f"{label}: automatic flow did not finish"
+        if expect == "takeover" and not release:
+            detected = next(r for r in records if "takeoverDetected" in r)
+            foreign = [e for e in events if e["kind"] == "proxy" and e.get("egress") == "127.0.0.8"]
+            assert not foreign, f"{label}: mail went through the foreign SOCKS server: {foreign}"
+            # Exercised only if Thunderbird tried the route between the take-over and its detection.
+            tried = [t for t, route in self.routes(output) if route != "0" and self.taken < t < detected["at"]]
+            covering = [line for line in (squatted or "").splitlines() if line.startswith("LISTENING") and " ::1 " not in line]
+            if not tried or (squatted is not None and not covering) or self.force_not_exercised:
+                self.force_not_exercised = max(0, self.force_not_exercised - 1)
+                raise NotExercised(f"{label}: tried {len(tried)} times after the take-over; squatter: {squatted}")
+            if squatted is not None:
+                assert "ACCEPT" not in squatted and "CONNECT" not in squatted, f"{label}: the other user got a connection: {squatted}"
+            assert detected["takeoverDetected"] != "connected" and detected["at"] - self.taken < 15, (detected, self.taken)
+            print(f"PASS {label}: {'another user raced for the port from before the kill and listened (' + covering[0].split()[1] + ')' if squatted is not None else 'foreign SOCKS server on the tunnel port'}; "
+                  f"{len(tried)} mail attempts through the helper's socket after it, none reached it or went direct; "
+                  f"detected after {detected['at'] - self.taken:.0f} s (state {detected['takeoverDetected']})", flush=True)
+            return
         if expect == "takeover":
+            assert {"outdated": True} in records, f"{label}: no hint to update the helper"
             detected = next(r for r in records if "takeoverDetected" in r)
             # Until UniBird notices, mail fetched meanwhile goes through the foreign server: a documented
             # limit. One "proxy" record per connection the foreign server accepted.
@@ -1083,9 +1201,9 @@ class Suite:
             assert not after, f"{label}: mail went through the foreign SOCKS server after detection: {after}"
             # The status check runs every 10 s; with a 30 s check this took 19 s.
             assert detected["takeoverDetected"] != "connected" and detected["at"] - self.taken < 15, (detected, self.taken)
-            print(f"PASS {label}: foreign SOCKS server on the tunnel port detected after {detected['at'] - self.taken:.0f} s "
-                  f"(state {detected['takeoverDetected']}); with mail fetched every 2 s, {len(before)} connections went "
-                  "through it before detection, none after", flush=True)
+            print(f"PASS {label}: control with the helper before the socket (its port, hint to update shown): foreign SOCKS server "
+                  f"on the tunnel port detected after {detected['at'] - self.taken:.0f} s (state {detected['takeoverDetected']}); "
+                  f"with mail fetched every 2 s, {len(before)} connections went through it before detection, none after", flush=True)
             return
         assert {"storedPassword": True} in records, f"{label}: the fixture password is not in the password store"
         reused = [e for e in events if e["kind"] == "otp_refused" and e["reused"]]
@@ -1156,7 +1274,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
+         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):
@@ -1287,6 +1405,22 @@ def main():
                             if attempt == 3:
                                 raise
                             print(f"NOT EXERCISED {error}; running it again", flush=True)
+                elif mode in ("auto-takeover-oldhelper", "auto-race"):
+                    # The race three times; each repeated while Thunderbird tried nothing in the window.
+                    for repetition in range(3 if mode == "auto-race" else 1):
+                        for attempt in range(1, 4):
+                            try:
+                                suite.product(binary, version, "auto", {"survive_proxy": True}, "takeover", attempt=attempt + 3 * repetition,
+                                              release="0.1.2" if mode == "auto-takeover-oldhelper" else None, race=mode == "auto-race")
+                                break
+                            except NotExercised as error:
+                                if attempt == 3:
+                                    raise
+                                print(f"NOT EXERCISED {error}; running it again", flush=True)
+                elif mode == "auto-restart":
+                    suite.adopt(binary, version)
+                elif mode == "oldaddon":
+                    suite.oldaddon(binary, version)
                 elif mode == "auto-local-wrong":
                     suite.product(binary, version, "auto", {"wrong_secret": True}, "auto_code_refused_clock", "local")
                 elif mode == "lifecycle":
