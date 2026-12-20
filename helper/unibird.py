@@ -264,7 +264,8 @@ class Relay:
                 if peer == "foreign":
                     self.close()
                 else:
-                    self.refusals.append(time.monotonic())
+                    with self.guard:
+                        self.refusals.append(time.monotonic())
                 return
             upstream.settimeout(None)
             back = threading.Thread(target=copy, args=(upstream, conn), daemon=True)
@@ -428,7 +429,10 @@ class Tunnel:
         # None, which blocks.
         # Connections refused in the last ten minutes because their other end could not be told: many of
         # them may be another program at work, which the add-on then names.
-        refused = sum(time.monotonic() - at < 600 for at in self.relay.refusals) if ready and self.relay is not None else 0
+        refused = 0
+        if ready and self.relay is not None:
+            with self.relay.guard:
+                refused = sum(time.monotonic() - at < 600 for at in self.relay.refusals)
         return {"running": running, "starting": starting, "port": self.port if ready else None,
                 "path": str(self.relay.path) if ready and self.relay is not None else None, "refused": refused,
                 "expires": self.expires if ready else None, "missing": missing, "taken": self.taken}

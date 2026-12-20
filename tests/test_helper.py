@@ -26,6 +26,10 @@ import unittest
 import uuid
 from unittest.mock import patch
 
+# Tests that run serve() clean up sockets in the runtime directory: never the real one, where an
+# installed helper may hold a live socket.
+os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix="unibird-test-run-")
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("host", ROOT / "helper/unibird.py")
 host = importlib.util.module_from_spec(spec)
@@ -1481,6 +1485,22 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(through(path, b"u"), b"", f"a connection passed after {failure!r}")
         self.assertTrue(os.path.exists(path))
         self.assertEqual(tunnel.status()["refused"], 6)
+        # Counting while connections are refused at the same time never breaks the status.
+        errors = []
+
+        def ask():
+            for _ in range(300):
+                try:
+                    tunnel.status()
+                except Exception as error:
+                    errors.append(error)
+        asking = threading.Thread(target=ask)
+        with patch.object(host, "peer_sockets", side_effect=ValueError("odd row")):
+            asking.start()
+            for _ in range(40):
+                through(path, b"t")
+            asking.join()
+        self.assertEqual(errors, [])
         # A queued connection as older kernels show it: no inode, owner 0.
         with patch.object(host, "peer_sockets", return_value={("0", 0)}):
             self.assertEqual(through(path, b"q"), b"q", "a queued connection of an older kernel was refused")
