@@ -199,14 +199,18 @@ async function helperStatus() {
   if (response.running && !response.foreign && !response.starting && (!Number.isInteger(response.port) || response.port < 1 || response.port > 65535)) throw new Error("helper_missing");
   // A helper before the Unix socket names no path: its port, as before, and a hint to update it. A
   // newer one routes through its socket only; a ready tunnel without one stays blocked.
-  outdated = !("path" in response);
-  if (!outdated && response.running && !response.foreign && !response.starting &&
-    !(typeof response.path === "string" && /^\/[A-Za-z0-9._/-]{1,106}$/.test(response.path))) throw new Error("socket_error");
+  const older = !("path" in response);
+  // A file URL reads "." and ".." segments and double slashes differently: no such path.
+  if (!older && response.running && !response.foreign && !response.starting && !(typeof response.path === "string" &&
+    /^\/[A-Za-z0-9._/-]{1,102}$/.test(response.path) && !/\/\.{0,2}(\/|$)/.test(response.path))) throw new Error("socket_error");
   // An answer from before a disconnect or another attempt, or from around a stop, says nothing
   // about the tunnel now.
   const accepted = version === generation && quiet && before === stops;
-  if (accepted) ownTunnel = response.running && !response.foreign;
-  return { ...response, route: outdated ? response.port : response.path, accepted };
+  if (accepted) {
+    ownTunnel = response.running && !response.foreign;
+    outdated = older;
+  }
+  return { ...response, route: older ? response.port : response.path, accepted };
 }
 
 async function refreshOnce() {

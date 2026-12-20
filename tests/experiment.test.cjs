@@ -2042,6 +2042,6 @@ test("the API accepts only a port or an absolute socket path of printable charac
   const [choiceInt, choiceString] = schema[0].functions.find(item => item.name === "setPort").parameters[0].choices;
   assert.deepEqual([choiceInt.minimum, choiceInt.maximum], [0, 65535]);
   const pattern = new RegExp(choiceString.pattern);
-  for (const good of ["/run/user/1000/unibird/tun-0123456789abcdef.sock", `/${"a".repeat(106)}`]) assert.ok(pattern.test(good), good);
-  for (const bad of ["relative", "/with space", "/new\nline", "/a%41", "/a#b", "/a?b", "/~user", `/${"a".repeat(107)}`, "/", ""]) assert.ok(!pattern.test(bad), bad);
+  for (const good of ["/run/user/1000/unibird/tun-0123456789abcdef.sock", `/${"a".repeat(102)}`]) assert.ok(pattern.test(good), good);
+  for (const bad of ["relative", "/with space", "/new\nline", "/a%41", "/a#b", "/a?b", "/~user", `/${"a".repeat(103)}`, "/", ""]) assert.ok(!pattern.test(bad), bad);
 });

@@ -1507,6 +1507,86 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(tunnel.status()["path"], None, runtime)
                 tunnel.stop()
 
+    def test_a_failure_while_setting_up_the_socket_leaves_none_and_the_supervisor_running(self):
+        tunnel = self.tunnel()
+        wait_listening(tunnel.port)
+        tunnel.listen_grace = 0
+        with patch.object(host.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            state = tunnel.status()
+        self.assertEqual((state["running"], state["path"]), (True, None))
+        self.assertEqual(list((self.runtime / "unibird").iterdir()), [], "a failed set-up left its socket")
+        self.assertIsNotNone(named_path(tunnel.status), "the next status did not set the socket up")
+
+    def test_a_socket_another_user_bound_before_the_listen_cannot_take_a_connection_by_simultaneous_open(self):
+        """Another user binds the port with SO_REUSEADDR before the proxy listens, then connects that socket
+        to the relay's source port while the relay connects: a simultaneous open, with the proxy's listener
+        untouched. The proxy does not accept, so the window is wide. Nothing may be passed on."""
+        if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
+            self.skipTest("needs sudo to nobody")
+        attacker = textwrap.dedent("""
+            import socket, sys, time
+            P = int(sys.argv[1])
+            pool = []
+            for _ in range(8):
+                s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", P)); pool.append(s)
+            print("BOUND", flush=True)
+            sys.stdin.readline()
+            fill = []
+            for _ in range(4):
+                f = socket.socket(); f.setblocking(False)
+                try: f.connect(("127.0.0.1", P))
+                except BlockingIOError: pass
+                fill.append(f)
+            time.sleep(.3)
+            seen = {r.split()[1] for r in open("/proc/net/tcp").read().splitlines()[1:]}
+            print("READY", flush=True)
+            done, conns, deadline = set(), [], time.monotonic() + 15
+            while time.monotonic() < deadline:
+                for line in open("/proc/net/tcp").read().splitlines()[1:]:
+                    f = line.split(); lp = int(f[1].rsplit(":", 1)[1], 16); rp = int(f[2].rsplit(":", 1)[1], 16)
+                    if rp == P and f[3] == "02" and f[1] not in seen and lp not in done and pool:
+                        done.add(lp); s = pool.pop(); s.settimeout(2)
+                        try:
+                            s.connect(("127.0.0.1", lp)); s.setblocking(False); conns.append(s); print("JOINED", lp, flush=True)
+                        except OSError: pass
+                for s in conns:
+                    try:
+                        d = s.recv(100)
+                        if d: print("GOT", d, flush=True); s.sendall(b"answer-from-other-user"); sys.exit(0)
+                    except BlockingIOError: pass
+                time.sleep(.005)
+            """)
+        proxy_code = ("import socket,sys,time\ntime.sleep(2)\n"
+                      "s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',int(sys.argv[1])));s.listen(1)\n"
+                      "time.sleep(120)\n")
+        fake = Path(self.directory.name) / "openconnect"
+        fake.write_text("#!/usr/bin/python3\nimport sys,subprocess,time,os\nsys.stdin.readline()\n"
+                        f"subprocess.Popen([sys.executable,'-c',{proxy_code!r},os.environ['UNIBIRD_PORT']],process_group=0)\ntime.sleep(120)\n")
+        fake.chmod(0o700)
+        with patch.object(host.shutil, "which", side_effect=lambda name: str(fake) if name == "openconnect" else "/unused/ocproxy"):
+            tunnel = host.Tunnel()
+            self.addCleanup(tunnel.stop)
+            tunnel.start(uuid.uuid4().hex)
+            other = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", attacker, str(tunnel.port)],
+                                     cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(other.stdout.readline().strip(), "BOUND")
+                path = named_path(tunnel.status)
+                other.stdin.write("\n")
+                other.stdin.flush()
+                self.assertEqual(other.stdout.readline().strip(), "READY")
+                received = through(path, b"\x05\x01\x00 login data", timeout=15)
+                other.wait(25)
+                output = other.stdout.read()
+            finally:
+                if other.poll() is None:
+                    other.terminate()
+                    other.wait()
+            self.assertIn("JOINED", output, "the simultaneous open was not attempted: the test proves nothing")
+            self.assertEqual(received, b"", "an answer of the other user came back")
+            self.assertNotIn("GOT", output, "the other user received relayed data")
+            self.assertFalse(os.path.exists(path), "the socket stayed after the other end was found foreign")
+
     def test_the_supervisor_removes_sockets_left_by_one_that_ended_hard(self):
         left = self.runtime / "unibird"
         left.mkdir(mode=0o700)

@@ -47,13 +47,13 @@ if os.path.lexists(state):
     lock = module.shutdown(state)
     shutil.rmtree(state, ignore_errors=True)
     lock.close()
-# The Unix sockets' directory in XDG_RUNTIME_DIR; its sockets went with the supervisors.
-runtime = os.environ.get("XDG_RUNTIME_DIR", "")
-sockets = Path(runtime) / "unibird"
-if os.path.isabs(runtime) and sockets.is_dir() and not sockets.is_symlink() and sockets.lstat().st_uid == os.getuid():
-    shutil.rmtree(sockets, ignore_errors=True)
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline and any(module.process_stat(pid) == stat for pid, stat in launched):
     time.sleep(.1)
 shutil.rmtree(state, ignore_errors=True)
+# The Unix sockets' directory in XDG_RUNTIME_DIR, after every helper has ended; its sockets went with them.
+runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+sockets = Path(runtime) / "unibird"
+if os.path.isabs(runtime) and sockets.is_dir() and not sockets.is_symlink() and sockets.lstat().st_uid == os.getuid():
+    shutil.rmtree(sockets, ignore_errors=True)
 print(say("UniBird helper removed.", "UniBird-Helfer entfernt."))

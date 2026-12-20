@@ -75,12 +75,17 @@ def session_holder(session, started, inodes):
         return None
     for pid in session_members(session, started):
         try:
-            for fd in Path(f"/proc/{pid}/fd").iterdir():
-                inode = os.readlink(fd)
-                if inode in inodes:
-                    return pid, inode
+            descriptors = list(Path(f"/proc/{pid}/fd").iterdir())
         except OSError:
             continue
+        for fd in descriptors:
+            # A descriptor closed meanwhile does not hide the others.
+            try:
+                inode = os.readlink(fd)
+            except OSError:
+                continue
+            if inode in inodes:
+                return pid, inode
     return None
 
 
@@ -89,11 +94,29 @@ def session_listens(session, started, inodes):
     return session_holder(session, started, inodes) is not None
 
 
-# 127.0.0.1 as /proc/net/tcp writes it; the IPv6 table writes 32 digits.
+# 127.0.0.1 as /proc/net/tcp writes it; the IPv6 table writes 32 digits, its IPv4-mapped form here.
 LOOPBACK = "0100007F"
-# A socket path the add-on takes into a file URL unchanged: at most the 107 bytes a Unix socket address
-# holds, without characters a URL would read differently.
-SOCKET_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,106}")
+LOOPBACKS = {LOOPBACK, "0000000000000000FFFF00000100007F"}
+
+
+def peer_sockets(port, local):
+    """Inode numbers of the sockets at the other end of a loopback connection from local to port: the
+    rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table."""
+    found = []
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(table).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            (near, near_port), (far, far_port) = (field.rsplit(":", 1) for field in fields[1:3])
+            if near in LOOPBACKS and far in LOOPBACKS and int(near_port, 16) == port and int(far_port, 16) == local:
+                found.append(fields[9])
+    return found
+# A socket path the add-on takes into a file URL unchanged: at most the 103 bytes Thunderbird's network
+# address holds for a Unix socket, without characters a URL would read differently.
+SOCKET_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,102}")
 
 
 def copy(source, target):
@@ -113,10 +136,11 @@ def copy(source, target):
 class Relay:
     """The tunnel proxy's SOCKS port behind a Unix socket only this user can reach; Thunderbird never
     addresses the TCP port. A connection is passed on only if the tunnel's own proxy holds the
-    listener on 127.0.0.1 before and after the connect to it: while a socket listens there, no
-    other socket covering 127.0.0.1 can be bound, SO_REUSEADDR or not, and SO_REUSEPORT joins only
-    sockets of the same user. So the same listener over the whole connect means no other user's
-    socket took the connection. A failed check closes and removes the Unix socket."""
+    listener on 127.0.0.1 before and after the connect to it, and the connection's other end is that
+    listener's: while a socket listens there, no other socket covering 127.0.0.1 can be bound or
+    listen, SO_REUSEADDR or not, and SO_REUSEPORT joins only sockets of the same user. A socket bound
+    before the listen can still take the connect by a simultaneous open, with the listener untouched;
+    the check of the other end refuses it. A failed check closes and removes the Unix socket."""
 
     def __init__(self, path, port, session, started, pid, inode):
         self.path, self.port, self.session, self.started, self.inode = path, port, session, started, inode
@@ -130,23 +154,46 @@ class Relay:
             if not (self.owned() and inode in (os.readlink(fd) for fd in Path(f"/proc/{pid}/fd").iterdir())):
                 raise OSError("proxy_ended")
             self.listener = socket.socket(socket.AF_UNIX)
-            self.listener.bind(str(path))
+            try:
+                self.listener.bind(str(path))
+                os.chmod(path, 0o600)
+                # A full backlog refuses a non-blocking connect at once instead of making it wait.
+                self.listener.listen(socket.SOMAXCONN)
+                threading.Thread(target=self.accept, daemon=True).start()
+                threading.Thread(target=self.watch, daemon=True).start()
+            except BaseException:
+                path.unlink(missing_ok=True)
+                try:
+                    self.listener.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self.listener.close()
+                raise
         except BaseException:
             for fd in (self.pidfd, *self.wake):
                 os.close(fd)
             raise
-        os.chmod(path, 0o600)
-        # A full backlog refuses a non-blocking connect at once instead of making it wait.
-        self.listener.listen(socket.SOMAXCONN)
-        threading.Thread(target=self.accept, daemon=True).start()
-        threading.Thread(target=self.watch, daemon=True).start()
 
     def owned(self):
         return (listening_sockets(self.port).get(self.inode) == LOOPBACK
                 and session_listens(self.session, self.started, {self.inode}))
 
+    def peer_owned(self, local):
+        """The other end of the connection from local is the listener's: not yet taken from its queue
+        (no inode), or held by the proxy. Waits briefly for the row of a connection still being set up."""
+        for attempt in range(100):
+            inodes = peer_sockets(self.port, local)
+            if inodes:
+                break
+            time.sleep(.005)
+        return len(inodes) == 1 and (inodes[0] == "0" or session_listens(self.session, self.started, {f"socket:[{inodes[0]}]"}))
+
     def watch(self):
-        select.select([self.pidfd, self.wake[0]], [], [])
+        # poll, not select: the helper may have descriptors above 1024.
+        waiter = select.poll()
+        for fd in (self.pidfd, self.wake[0]):
+            waiter.register(fd, select.POLLIN)
+        waiter.poll()
         self.close()
         for fd in (self.pidfd, *self.wake):
             os.close(fd)
@@ -175,7 +222,7 @@ class Relay:
                 if not self.owned():
                     self.close()
                 return
-            if not self.owned():
+            if not (self.owned() and self.peer_owned(upstream.getsockname()[1])):
                 self.close()
                 return
             upstream.settimeout(None)
@@ -346,11 +393,12 @@ class Tunnel:
         """A Unix socket under a new random name for this tunnel; on any failure none, tried again at the next status."""
         try:
             path = socket_directory() / f"tun-{secrets.token_hex(8)}.sock"
-            if not SOCKET_PATH.fullmatch(str(path)):
+            # Also no "." or ".." segments or double slashes: a file URL would read them differently.
+            if not SOCKET_PATH.fullmatch(str(path)) or os.path.normpath(path) != str(path):
                 raise OSError("socket_path")
             self.relay = Relay(path, self.port, self.child.pid, self.started, pid, inode)
-        # AttributeError: a Python before 3.9 has no pidfd_open.
-        except (OSError, UnsafeDirectory, AttributeError):
+        # Whatever fails, no socket, and the supervisor goes on (a Python before 3.9 has no pidfd_open).
+        except Exception:
             self.relay = None
 
     def consume_output(self, child):
