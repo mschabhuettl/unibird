@@ -1,0 +1,43 @@
+# How the helper's socket keeps mail inside the tunnel
+
+From version 0.1.3, Thunderbird does not connect to the port of the tunnel's SOCKS proxy (`ocproxy`) itself. It connects to a Unix socket of the helper, and the helper passes each connection on to the proxy's port on `127.0.0.1` only after the checks below. This page gives the reasoning, its assumptions and what was measured.
+
+## Model
+
+- Linux 5.3 or newer, Python 3.9 or newer.
+- The attacker is another user on the same computer, without administrator rights. They can open any number of sockets, bind any free port on any address with `SO_REUSEADDR` and `SO_REUSEPORT`, read `/proc/net/tcp` and `/proc/net/tcp6`, and time all of this freely.
+- A program running as your own user is out of scope: it can change Thunderbird, its profile or the helper directly.
+- What must not happen: a byte Thunderbird sends for the university account reaches a program of the other user, or leaves the computer outside the tunnel.
+
+## The path to the proxy, and what each check rules out
+
+1. **The Unix socket.** It lies in `$XDG_RUNTIME_DIR/unibird`, or else in `~/.local/state/unibird`. The directory must belong to your user, must not be a link and has mode `0700`; the socket has mode `0600` and a new random name for each tunnel. The helper also asks the kernel who connected (`SO_PEERCRED`) and takes only your user. *Rules out:* another user reaching the helper's socket, or putting a socket of their own in its place.
+2. **Check (a), before connecting.** The proxy's listening socket, as the helper recorded it when the tunnel came up, is listed as listening on exactly `127.0.0.1` at the tunnel's port, is owned by your user, and is held by a process of the tunnel's session. *Rules out:* a proxy that has ended, a listener of someone else, and a listener on a wider address (`0.0.0.0`, `::`).
+3. **Connecting** to `127.0.0.1` at the tunnel's port.
+4. **Check (b), the other end of this connection.** In `/proc/net/tcp` and `/proc/net/tcp6`, the row whose local address is `127.0.0.1` (or `::ffff:127.0.0.1`) at the tunnel's port and whose remote address is the helper's side of the connection must be owned by your user and either have no file yet (inode 0: still in the listener's queue) or be held by a process of the tunnel's session. Two reads, the second after the processes' descriptors were scanned, must both show this. *Rules out:* a socket another user bound to the port before the proxy listened that takes the connection by a TCP simultaneous open. The proxy's listener stays untouched by that, so checks (a) and (c) alone do not see it.
+5. **Check (c), after connecting:** (a) again. *Rules out:* a proxy that ended during the connect.
+
+A failed (a) or (c), or an other end that belongs to someone else in (b), closes the connection, removes the Unix socket and ends the tunnel. If (b) cannot tell, for example because the proxy accepted and closed the connection meanwhile, or because a table cannot be read or parsed, only that connection is refused. The helper counts such refusals; from three within ten minutes the UniBird window names them, so that a lasting interference does not just look like broken mail.
+
+## Why this leaves no window for another user
+
+- **While the proxy listens**, the kernel lets no other socket be bound that covers `127.0.0.1` at its port: not `127.0.0.1`, `0.0.0.0`, `::` or `::ffff:127.0.0.1`, with or without `SO_REUSEADDR`. `SO_REUSEPORT` joins only sockets of the same user. So no other user can listen there while (a) and (c) hold. This is a kernel test in `tests/test_helper.py` (`KernelBindTests`).
+- **A socket bound before the proxy listened** (allowed with `SO_REUSEADDR` on both sides) cannot listen once the proxy does. It could still take the helper's connection by a simultaneous open, because a connecting socket needs no listen. Its row then shows the other user as owner and an inode no process of the tunnel holds, so (b) refuses it.
+- **Owner and inode together.** Inode numbers come from a 32-bit counter and repeat after it wraps, so a matching inode alone could be faked by a patient attacker. A socket's owner cannot: an unprivileged user cannot give a socket to another user. A connection waiting in the proxy's queue, or accepted by it, carries the proxy's owner.
+- **Rows without a file (inode 0).** A socket has inode 0 in these tables when no file refers to it: a connection still in a listener's queue, a socket that was closed (orphan) or one in `TIME_WAIT`. A descriptor anywhere, even one being passed between processes, keeps the file and with it the inode. So no process can read from such a socket. Kernels before about 6.16 show such rows with owner 0 instead of the listener's owner, so (b) accepts owner 0 for them. The other user can produce such a row at the right address only by closing their socket, and then nothing reads the data. The case where the other user closes right after taking the connection is a test (`test_a_simultaneous_open_closed_at_once_leaves_a_socket_nobody_reads`).
+- **The proxy ending.** The helper watches the proxy process (`pidfd`) and removes the Unix socket as soon as it exits; a connection already on its way fails (a), (b) or (c). Thunderbird then finds no socket and sends nothing.
+
+## Measured
+
+Kernels: 7.0 (development machine), 6.8 (Ubuntu 24.04.5, cloud image in a virtual machine) and 6.1 (Debian 12, cloud image in a virtual machine). On the two virtual machines the real `openconnect` and `ocproxy` of the distribution were installed.
+
+- **Owner of a queued connection:** shown as your own user on 7.0, as owner 0 with inode 0 on 6.8 and 6.1; after the accept, your own user on all three.
+- **Helper tests** (`python3 -m unittest tests.test_helper`), including the simultaneous open from IPv4 and from IPv6 on `::ffff:127.0.0.1`, the repeated-inode case, the closed-at-once case and the kernel bind tests: all passed on 7.0, 6.8 and 6.1.
+- **Race at helper level** (`tests/race.py 300`): four clients keep connecting through the socket, another user binds the port in a loop on `127.0.0.1`, `0.0.0.0`, `::`, `::ffff:127.0.0.1` and `::1` with `SO_REUSEADDR` and `SO_REUSEPORT`, and the proxy is killed at a random moment after the first answers came through. In 300 repetitions each on 7.0, 6.8 and 6.1: about 1200 answers came through the tunnel before the kills, nothing reached the other user's program, and the other user was listening on a covering address in all 300 repetitions.
+- **With Thunderbird** 140.17.0esr, 162.0 and 163.0b4: on 162.0 the full suite passed on the final helper, including the take-over, the race (three runs), the restart with the tunnel up and both version mixes (this add-on with the helper of 0.1.2, the add-on of 0.1.2 with this helper); no connection reached the other user's server and none went directly. On 163.0b4 the same cases passed on an earlier state of the helper, before the check of the other end. On 140.17.0esr they still have to be run.
+
+## Not covered
+
+- Flatpak and Snap builds of Thunderbird (the helper cannot be reached from inside them).
+- Another user with administrator rights, and programs of your own user.
+- Operating systems other than Linux.
