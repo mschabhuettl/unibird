@@ -609,25 +609,26 @@ def private_directory(path, create=True):
 
 def state_directory():
     # Above HOME as well: a directory there others may write to would let them move HOME away.
-    if not fixed_ancestors(Path.home()):
-        raise UnsafeDirectory(str(Path.home()))
+    if (loose := loose_ancestor(Path.home())) is not None:
+        raise UnsafeDirectory(str(loose))
     return private_directory(Path.home() / ".local/state/unibird")
 
 
-def fixed_ancestors(path):
-    """True if nobody else can rename or replace a directory on the way to path, as written and as
-    resolved: each belongs to root or this user and is writable by others only with the sticky bit."""
+def loose_ancestor(path):
+    """A directory on the way to path, as written or as resolved, that someone else could rename or
+    replace, or None. Each must belong to root or this user, and be writable by others (the private
+    group counting as the user, as in private_directory) only with the sticky bit."""
     for chain in (Path(path), Path(os.path.realpath(path))):
         for directory in chain.parents:
             try:
                 info = os.lstat(directory)
             except OSError:
-                return False
-            if stat.S_ISLNK(info.st_mode):
-                continue
-            if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
-                return False
-    return True
+                return directory
+            writable = not stat.S_ISLNK(info.st_mode) and info.st_mode & (
+                0o002 if own_group(info.st_gid) and not has_acl(directory) else 0o022)
+            if info.st_uid not in (0, os.getuid()) or writable and not info.st_mode & stat.S_ISVTX:
+                return directory
+    return None
 
 
 def socket_directory():
@@ -640,7 +641,7 @@ def socket_directory():
     except OSError:
         info = None
     if (info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-            or not fixed_ancestors(runtime)):
+            or loose_ancestor(runtime) is not None):
         return state_directory()
     directory = Path(runtime) / "unibird"
     try:

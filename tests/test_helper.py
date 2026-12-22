@@ -148,6 +148,18 @@ class ProtocolTests(unittest.TestCase):
                 result = install(dict(os.environ, HOME=home))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(list(Path(elsewhere).rglob("*")), [], f"installed through a link at {link}")
+        # Above HOME too: there others could move HOME away. The installer names that directory.
+        with tempfile.TemporaryDirectory() as above:
+            home = Path(above) / "home"
+            home.mkdir(mode=0o700)
+            Path(above).chmod(0o757)
+            try:
+                result = install(dict(os.environ, HOME=str(home)))
+            finally:
+                Path(above).chmod(0o700)
+            self.assertNotEqual(result.returncode, 0, "installed below a directory others can write to")
+            self.assertIn(f"{above} is not", result.stderr)
+            self.assertEqual(list(home.iterdir()), [], "the installer wrote before it checked above HOME")
 
     def test_install_refuses_unsafe_leaves_acls_odd_shapes_and_checks_the_state_path(self):
         install = lambda env: subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, capture_output=True, text=True)
@@ -1565,13 +1577,37 @@ class RelayTests(unittest.TestCase):
             parent = Path(self.directory.name) / "open"
             (parent / "run").mkdir(mode=0o700, parents=True)
             with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(parent / "run")}):
-                for mode, used in ((0o777, home / ".local/state/unibird"), (0o1777, parent / "run/unibird"),
-                                   (0o770, home / ".local/state/unibird")):
+                for mode, used in ((0o777, home / ".local/state/unibird"), (0o1777, parent / "run/unibird")):
                     parent.chmod(mode)
                     try:
                         self.assertEqual(host.socket_directory(), used, oct(mode))
                     finally:
                         parent.chmod(0o700)
+            # The private group counts as the user, as below HOME (umask 0002 setups).
+            if host.own_group(os.getgid()):
+                parent.chmod(0o770)
+                try:
+                    with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(parent / "run")}):
+                        self.assertEqual(host.socket_directory(), parent / "run/unibird", "the private group was refused")
+                finally:
+                    parent.chmod(0o700)
+            # As resolved: a link in a fixed directory to a runtime directory below an open one.
+            link = Path(self.directory.name) / "link"
+            link.symlink_to(parent / "run")
+            parent.chmod(0o777)
+            try:
+                self.assertEqual(host.loose_ancestor(link / "x"), parent)
+            finally:
+                parent.chmod(0o700)
+            self.assertIsNone(host.loose_ancestor(link / "x"))
+            # A link of someone else in a sticky directory: they may replace it.
+            if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode == 0:
+                foreign = Path("/tmp") / f"unibird-test-{uuid.uuid4().hex}"
+                subprocess.run(["sudo", "-n", "-u", "nobody", "ln", "-s", str(parent), str(foreign)], check=True)
+                try:
+                    self.assertEqual(host.loose_ancestor(foreign / "run/x"), foreign)
+                finally:
+                    subprocess.run(["sudo", "-n", "-u", "nobody", "rm", str(foreign)], check=True)
             # The same above HOME, for the state directory: no socket at all then.
             parent = Path(self.directory.name)
             parent.chmod(0o777)

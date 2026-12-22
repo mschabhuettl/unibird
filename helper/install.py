@@ -27,23 +27,30 @@ helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
 
 
+def refuse(error):
+    sys.exit(say(f"UniBird: {error} is not a directory of your own that only you can write to (a link, a file, "
+                 f"another owner, write access for others or an ACL). Installation stopped. "
+                 f"Check it with ls -ld and getfacl; chmod go-w makes a directory of your own safe, "
+                 f"replace anything else with a new directory. If UniBird is in it, delete it and install again.",
+                 f"UniBird: {error} ist kein eigenes Verzeichnis, nur für dich beschreibbar (Verweis, Datei, "
+                 f"anderer Besitzer, Schreibrecht für andere oder eine ACL). Installation abgebrochen. "
+                 f"Prüfe es mit ls -ld und getfacl; ein eigenes Verzeichnis wird mit chmod go-w sicher, "
+                 f"alles andere ersetze durch ein neues Verzeichnis. Liegt UniBird darin, lösche es und installiere neu."))
+
+
 def private_directory(path):
     try:
         helper.private_directory(path)
     except helper.UnsafeDirectory as error:
-        sys.exit(say(f"UniBird: {error} is not a directory of your own that only you can write to (a link, a file, "
-                     f"another owner, write access for others or an ACL). Installation stopped. "
-                     f"Check it with ls -ld and getfacl; chmod go-w makes a directory of your own safe, "
-                     f"replace anything else with a new directory. If UniBird is in it, delete it and install again.",
-                     f"UniBird: {error} ist kein eigenes Verzeichnis, nur für dich beschreibbar (Verweis, Datei, "
-                     f"anderer Besitzer, Schreibrecht für andere oder eine ACL). Installation abgebrochen. "
-                     f"Prüfe es mit ls -ld und getfacl; ein eigenes Verzeichnis wird mit chmod go-w sicher, "
-                     f"alles andere ersetze durch ein neues Verzeichnis. Liegt UniBird darin, lösche es und installiere neu."))
+        refuse(error)
 
 
 root = Path.home() / ".local/lib/unibird"
 manifest = Path.home() / ".mozilla/native-messaging-hosts/at.unibird.vpn.json"
-# All places are checked before anything is written, the helper's state directory too.
+# All places are checked before anything is written, the helper's state directory too, and above HOME
+# as the helper checks it before it uses its state directory.
+if (loose := helper.loose_ancestor(Path.home())) is not None:
+    refuse(loose)
 private_directory(root)
 private_directory(manifest.parent)
 private_directory(Path.home() / ".local/state/unibird")
