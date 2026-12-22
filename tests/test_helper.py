@@ -1560,6 +1560,26 @@ class RelayTests(unittest.TestCase):
             self.runtime.chmod(0o755)
             self.assertEqual(host.socket_directory(), home / ".local/state/unibird", "an open runtime directory was used")
             self.runtime.chmod(0o700)
+            # A directory on the way others may write to: they could move the runtime directory away and
+            # put their own in its place. With the sticky bit they cannot.
+            parent = Path(self.directory.name) / "open"
+            (parent / "run").mkdir(mode=0o700, parents=True)
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(parent / "run")}):
+                for mode, used in ((0o777, home / ".local/state/unibird"), (0o1777, parent / "run/unibird"),
+                                   (0o770, home / ".local/state/unibird")):
+                    parent.chmod(mode)
+                    try:
+                        self.assertEqual(host.socket_directory(), used, oct(mode))
+                    finally:
+                        parent.chmod(0o700)
+            # The same above HOME, for the state directory: no socket at all then.
+            parent = Path(self.directory.name)
+            parent.chmod(0o777)
+            try:
+                with patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}), self.assertRaises(host.UnsafeDirectory):
+                    host.socket_directory()
+            finally:
+                parent.chmod(0o700)
             (self.runtime / "unibird").chmod(0o750)
             with self.assertRaises(host.UnsafeDirectory):
                 host.socket_directory()

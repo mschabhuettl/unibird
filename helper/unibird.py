@@ -608,18 +608,39 @@ def private_directory(path, create=True):
 
 
 def state_directory():
+    # Above HOME as well: a directory there others may write to would let them move HOME away.
+    if not fixed_ancestors(Path.home()):
+        raise UnsafeDirectory(str(Path.home()))
     return private_directory(Path.home() / ".local/state/unibird")
 
 
+def fixed_ancestors(path):
+    """True if nobody else can rename or replace a directory on the way to path, as written and as
+    resolved: each belongs to root or this user and is writable by others only with the sticky bit."""
+    for chain in (Path(path), Path(os.path.realpath(path))):
+        for directory in chain.parents:
+            try:
+                info = os.lstat(directory)
+            except OSError:
+                return False
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+                return False
+    return True
+
+
 def socket_directory():
-    """unibird in XDG_RUNTIME_DIR, when that is a directory of this user's alone, else the state
-    directory. The unibird directory must be this user's, not a link, and closed to others."""
+    """unibird in XDG_RUNTIME_DIR, when that is a directory of this user's alone that nobody else can
+    move away, else the state directory. The unibird directory must be this user's, not a link, and
+    closed to others."""
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
     try:
         info = os.lstat(runtime) if os.path.isabs(runtime) else None
     except OSError:
         info = None
-    if info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if (info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or not fixed_ancestors(runtime)):
         return state_directory()
     directory = Path(runtime) / "unibird"
     try:
