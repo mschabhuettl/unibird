@@ -54,23 +54,26 @@ def main():
                         except OSError:
                             counts["refused"] += 1
                 clients = [threading.Thread(target=client) for _ in range(4)]
-                for thread in clients:
-                    thread.start()
-                # The kill comes only once answers come through the tunnel: the race is on the live path.
-                waited = time.monotonic() + 10
-                while not counts["echoed"] and time.monotonic() < waited:
-                    time.sleep(.01)
-                assert counts["echoed"], f"repetition {repetition}: no answer through the tunnel before the kill: {counts}"
-                time.sleep(random.uniform(0, .2))
-                os.kill(proxy_pid(tunnel), signal.SIGKILL)
-                time.sleep(.5)
-                stop.set()
-                for thread in clients:
-                    thread.join()
-                # sudo passes the signal on to the squatter.
-                squatter.terminate()
-                output = squatter.communicate(timeout=10)[0]
-                tunnel.stop()
+                try:
+                    for thread in clients:
+                        thread.start()
+                    # The kill comes only once answers come through the tunnel: the race is on the live path.
+                    waited = time.monotonic() + 10
+                    while not counts["echoed"] and time.monotonic() < waited:
+                        time.sleep(.01)
+                    assert counts["echoed"], f"repetition {repetition}: no answer through the tunnel before the kill: {counts}"
+                    time.sleep(random.uniform(0, .2))
+                    os.kill(proxy_pid(tunnel), signal.SIGKILL)
+                    time.sleep(.5)
+                finally:
+                    # Also after a failed assertion: nothing of the repetition may stay behind.
+                    stop.set()
+                    for thread in clients:
+                        thread.join()
+                    # sudo passes the signal on to the squatter.
+                    squatter.terminate()
+                    output = squatter.communicate(timeout=10)[0]
+                    tunnel.stop()
                 # A connection the other user accepted carries nothing until bytes come; data is what leaks.
                 accepted, data = output.count("ACCEPT"), output.count("DATA")
                 listening = [line for line in output.splitlines() if line.startswith("LISTENING") and "::1 " not in line]
