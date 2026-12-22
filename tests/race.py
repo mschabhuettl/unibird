@@ -41,6 +41,11 @@ def main():
                 assert squatter.stdout.readline().startswith("RACING")
                 stop = threading.Event()
                 counts = {"echoed": 0, "foreign": 0, "refused": 0}
+                counting = threading.Lock()
+
+                def count(name):
+                    with counting:
+                        counts[name] += 1
 
                 def client():
                     while not stop.is_set():
@@ -50,9 +55,9 @@ def main():
                                 conn.connect(path)
                                 conn.sendall(b"ping")
                                 answer = conn.recv(16)
-                            counts["foreign" if b"FOREIGN" in answer else "echoed" if answer == b"ping" else "refused"] += 1
+                            count("foreign" if b"FOREIGN" in answer else "echoed" if answer == b"ping" else "refused")
                         except OSError:
-                            counts["refused"] += 1
+                            count("refused")
                 clients = [threading.Thread(target=client) for _ in range(4)]
                 try:
                     for thread in clients:
@@ -71,9 +76,11 @@ def main():
                     for thread in clients:
                         thread.join()
                     # sudo passes the signal on to the squatter.
-                    squatter.terminate()
-                    output = squatter.communicate(timeout=10)[0]
-                    tunnel.stop()
+                    try:
+                        squatter.terminate()
+                        output = squatter.communicate(timeout=10)[0]
+                    finally:
+                        tunnel.stop()
                 # A connection the other user accepted carries nothing until bytes come; data is what leaks.
                 accepted, data = output.count("ACCEPT"), output.count("DATA")
                 listening = [line for line in output.splitlines() if line.startswith("LISTENING") and "::1 " not in line]

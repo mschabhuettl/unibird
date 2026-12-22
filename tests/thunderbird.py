@@ -939,9 +939,8 @@ class Suite:
             new = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and phases[phase] <= e["time"] < phases[end]]
             assert all(e["peer"] == peer for e in new), (phase, new)
             summary.append(f"{phase}: IMAP {'through the proxy' if peer == '127.0.0.9' else 'DIRECT'}")
-        opened = {e["connection"] for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases["disabled"]}
-        closed = {e["connection"] for e in events if e["kind"] == "imap_closed" and e["time"] <= phases["disabled"] + 0.5}
-        assert opened <= closed, "open IMAP connections were not closed on disable"
+        opened = [e for e in events if e["kind"] == "imap" and e["host"] == UNI and e["time"] < phases["disabled"]]
+        assert all(ended(e) <= phases["disabled"] + 0.5 for e in opened), "open IMAP connections were not closed on disable"
         print(f"PASS {label}: through the background with automatic sign-in; open IMAP closed on disable; " + "; ".join(summary)
               + f"; update found by Thunderbird's own check on the local server, it waited for the next start ({current} kept running);"
               f" while it waited: {len(held)} connections ({sorted(e['kind'] for e in held)}), all through the proxy, message delivered through the proxy;"
