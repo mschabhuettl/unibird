@@ -615,19 +615,44 @@ def state_directory():
 
 
 def loose_ancestor(path):
-    """A directory on the way to path, as written or as resolved, that someone else could rename or
-    replace, or None. Each must belong to root or this user, and be writable by others (the private
-    group counting as the user, as in private_directory) only with the sticky bit."""
-    for chain in (Path(path), Path(os.path.realpath(path))):
-        for directory in chain.parents:
+    """A directory or link on the way to path that someone else could rename or replace, or None.
+    The way is walked as the kernel resolves it, through every link: each directory passed must
+    belong to root or this user and be writable by others (the private group counting as the user,
+    as in private_directory) only with the sticky bit; each link must belong to root or this user."""
+    def loose(directory):
+        info = os.lstat(directory)
+        writable = info.st_mode & (0o002 if own_group(info.st_gid) and not has_acl(directory) else 0o022)
+        return info.st_uid not in (0, os.getuid()) or bool(writable and not info.st_mode & stat.S_ISVTX)
+    path = Path(path) if os.path.isabs(path) else Path.cwd() / path
+    current, todo, links = Path("/"), list(path.parts[1:]), 0
+    try:
+        while todo:
+            if loose(current):
+                return current
+            name = todo.pop(0)
+            if name == "..":
+                current = current.parent
+                continue
+            entry = current / name
             try:
-                info = os.lstat(directory)
-            except OSError:
-                return directory
-            writable = not stat.S_ISLNK(info.st_mode) and info.st_mode & (
-                0o002 if own_group(info.st_gid) and not has_acl(directory) else 0o022)
-            if info.st_uid not in (0, os.getuid()) or writable and not info.st_mode & stat.S_ISVTX:
-                return directory
+                info = os.lstat(entry)
+            except FileNotFoundError:
+                if not todo:
+                    return None
+                raise
+            if not stat.S_ISLNK(info.st_mode):
+                current = entry
+                continue
+            links += 1
+            if info.st_uid not in (0, os.getuid()) or links > 40:
+                return entry
+            target = Path(os.readlink(entry))
+            if target.is_absolute():
+                current, todo = Path("/"), [*target.parts[1:], *todo]
+            else:
+                todo = [*target.parts, *todo]
+    except OSError:
+        return current
     return None
 
 

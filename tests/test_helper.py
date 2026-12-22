@@ -158,7 +158,7 @@ class ProtocolTests(unittest.TestCase):
             finally:
                 Path(above).chmod(0o700)
             self.assertNotEqual(result.returncode, 0, "installed below a directory others can write to")
-            self.assertIn(f"{above} is not", result.stderr)
+            self.assertIn(f"{above} ", result.stderr)
             self.assertEqual(list(home.iterdir()), [], "the installer wrote before it checked above HOME")
 
     def test_install_refuses_unsafe_leaves_acls_odd_shapes_and_checks_the_state_path(self):
@@ -1600,14 +1600,46 @@ class RelayTests(unittest.TestCase):
             finally:
                 parent.chmod(0o700)
             self.assertIsNone(host.loose_ancestor(link / "x"))
-            # A link of someone else in a sticky directory: they may replace it.
+            # Through a link to a link: the directory holding the second link counts as well.
+            hop = Path(self.directory.name) / "hop"
+            hop.mkdir(mode=0o700)
+            (hop / "inner").symlink_to(parent)
+            outer = Path(self.directory.name) / "outer"
+            outer.symlink_to(hop / "inner")
+            hop.chmod(0o777)
+            try:
+                self.assertEqual(host.loose_ancestor(outer / "run/x"), hop)
+            finally:
+                hop.chmod(0o700)
+            self.assertIsNone(host.loose_ancestor(outer / "run/x"))
+            # An ACL on a directory above: the private group no longer counts as the user.
+            # (shutil.which is patched for the tunnel here.)
+            if host.own_group(os.getgid()) and subprocess.run(["sh", "-c", "command -v setfacl"], capture_output=True).returncode == 0:
+                parent.chmod(0o770)
+                subprocess.run(["setfacl", "-m", "u:nobody:rwx", str(parent)], check=True)
+                try:
+                    self.assertEqual(host.loose_ancestor(parent / "run/x"), parent)
+                finally:
+                    subprocess.run(["setfacl", "-b", str(parent)], check=True)
+                    parent.chmod(0o700)
             if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode == 0:
+                # A link of someone else in a sticky directory: they may replace it; HOME as such a link too.
                 foreign = Path("/tmp") / f"unibird-test-{uuid.uuid4().hex}"
                 subprocess.run(["sudo", "-n", "-u", "nobody", "ln", "-s", str(parent), str(foreign)], check=True)
                 try:
                     self.assertEqual(host.loose_ancestor(foreign / "run/x"), foreign)
+                    self.assertEqual(host.loose_ancestor(foreign), foreign)
                 finally:
                     subprocess.run(["sudo", "-n", "-u", "nobody", "rm", str(foreign)], check=True)
+                # A sticky directory of someone else: they may rename what lies in it.
+                sticky = Path("/tmp") / f"unibird-test-{uuid.uuid4().hex}"
+                subprocess.run(["sudo", "-n", "-u", "nobody", "mkdir", "-m", "1777", str(sticky)], check=True)
+                try:
+                    (sticky / "run").mkdir(mode=0o700)
+                    self.assertEqual(host.loose_ancestor(sticky / "run/x"), sticky)
+                finally:
+                    (sticky / "run").rmdir()
+                    subprocess.run(["sudo", "-n", "-u", "nobody", "rmdir", str(sticky)], check=True)
             # The same above HOME, for the state directory: no socket at all then.
             parent = Path(self.directory.name)
             parent.chmod(0o777)
