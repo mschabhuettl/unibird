@@ -140,7 +140,10 @@ async function stopTunnel() {
   }
   if (version === generation) {
     stopPending = pending;
-    if (!pending) ownTunnel = false;
+    if (!pending) {
+      ownTunnel = false;
+      refused = 0;
+    }
   }
   return !pending;
 }

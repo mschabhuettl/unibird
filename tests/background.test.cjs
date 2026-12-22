@@ -1578,6 +1578,23 @@ test("a disconnect owed to storage still stops the tunnel and is made up whateve
   await f.listeners.message({ action: "refresh" }).catch(() => {});
   assert.ok(f.counters.saved.slice(saved).some(values => values.wantConnection === false), "the save was not made up while the helper did not answer");
 });
+test("a stopped tunnel takes its count of refused connections along", async () => {
+  const f = fixture();
+  await tick();
+  await f.requestConnection();
+  f.setStatus({ running: true, port: 1080, path: "/run/user/1000/unibird/tun-0123456789abcdef.sock", refused: 4, expires: Date.now() + 100000, missing: [] });
+  await f.listeners.message({ action: "refresh" });
+  assert.equal((await f.listeners.message({ action: "view" })).refused, 4);
+  const send = f.browser.runtime.sendNativeMessage;
+  f.browser.runtime.sendNativeMessage = async (name, message) => {
+    if (message.action === "stop") f.setStatus({ running: false, port: null, expires: null, missing: [] });
+    return send(name, message);
+  };
+  await f.listeners.message({ action: "disconnect" });
+  await tick();
+  assert.equal((await f.listeners.message({ action: "view" })).running, false);
+  assert.equal((await f.listeners.message({ action: "view" })).refused, 0, "the count stayed after the tunnel was stopped");
+});
 test("a helper with the Unix socket is routed through it; one before it through its port, with a hint to update it", async () => {
   const f = fixture();
   await tick();
