@@ -39,5 +39,6 @@ Kernel: 7.0 (Entwicklungsrechner), 6.8 (Ubuntu 24.04.5, Cloud-Image in einer vir
 ## Nicht abgedeckt
 
 - Flatpak- und Snap-Versionen von Thunderbird (der Helfer ist aus ihnen heraus nicht erreichbar).
+- Container mit eigenem User-Namespace (toolbox, distrobox): Verzeichnisse von root des Hosts zeigen dort einen anderen Besitzer, der Helfer findet also keinen sicheren Ort, und Uni-Mail bleibt gesperrt.
 - Ein anderer Benutzer mit Administratorrechten und Programme deines eigenen Benutzers.
 - Andere Betriebssysteme als Linux.

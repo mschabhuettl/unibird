@@ -46,10 +46,10 @@ manifest = Path.home() / ".mozilla/native-messaging-hosts/at.unibird.vpn.json"
 # All places are checked before anything is written, the helper's state directory too, and above HOME
 # as the helper checks it before it uses its state directory.
 if (loose := helper.loose_ancestor(Path.home())) is not None:
-    sys.exit(say(f"UniBird: {loose} lies on the way to your home directory, and someone else could rename or replace it "
+    sys.exit(say(f"UniBird: {loose} lies on the way to your home directory, and it cannot be checked or someone else could rename or replace it "
                  f"(it must belong to root or you, and be writable by others only with the sticky bit). Installation "
                  f"stopped. Check it with ls -ld; if it is not yours to change, ask the administrator.",
-                 f"UniBird: {loose} liegt auf dem Weg zu deinem Home-Verzeichnis, und jemand anderer könnte es umbenennen "
+                 f"UniBird: {loose} liegt auf dem Weg zu deinem Home-Verzeichnis, und es lässt sich nicht prüfen, oder jemand anderer könnte es umbenennen "
                  f"oder ersetzen (es muss root oder dir gehören und darf für andere nur mit Sticky-Bit beschreibbar sein). "
                  f"Installation abgebrochen. Prüfe es mit ls -ld; darfst du es nicht ändern, frag die Administration."))
 private_directory(root)

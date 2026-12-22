@@ -1612,6 +1612,19 @@ class RelayTests(unittest.TestCase):
             finally:
                 hop.chmod(0o700)
             self.assertIsNone(host.loose_ancestor(outer / "run/x"))
+            # A relative link, ".." after a link, a missing step on the way and a loop.
+            (hop / "rel").symlink_to("../open")
+            hop.chmod(0o700)
+            parent.chmod(0o777)
+            try:
+                self.assertEqual(host.loose_ancestor(hop / "rel/run/x"), parent)
+                self.assertEqual(host.loose_ancestor(outer / "run/../run/x"), parent)
+            finally:
+                parent.chmod(0o700)
+            self.assertIsNone(host.loose_ancestor(hop / "rel/run/x"))
+            self.assertEqual(host.loose_ancestor(hop / "missing/run/x"), hop)
+            (hop / "loop").symlink_to("loop")
+            self.assertEqual(host.loose_ancestor(hop / "loop/x"), hop / "loop")
             # An ACL on a directory above: the private group no longer counts as the user.
             # (shutil.which is patched for the tunnel here.)
             if host.own_group(os.getgid()) and subprocess.run(["sh", "-c", "command -v setfacl"], capture_output=True).returncode == 0:

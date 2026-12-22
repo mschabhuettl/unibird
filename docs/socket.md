@@ -39,5 +39,6 @@ Kernels: 7.0 (development machine), 6.8 (Ubuntu 24.04.5, cloud image in a virtua
 ## Not covered
 
 - Flatpak and Snap builds of Thunderbird (the helper cannot be reached from inside them).
+- Containers with their own user namespace (toolbox, distrobox): directories of the host's root show another owner there, so the helper finds no safe place and university mail stays blocked.
 - Another user with administrator rights, and programs of your own user.
 - Operating systems other than Linux.
