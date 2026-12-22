@@ -186,14 +186,18 @@ class Relay:
 
     def owned(self):
         # The owner as well: an inode number may repeat once its counter wraps.
-        return (listening_sockets(self.port).get(self.inode) == (LOOPBACK, os.getuid())
-                and session_listens(self.session, self.started, {self.inode}))
+        try:
+            listener = listening_sockets(self.port).get(self.inode)
+        except (ValueError, IndexError):
+            # A row that cannot be parsed tells nothing: as not owned.
+            return False
+        return listener == (LOOPBACK, os.getuid()) and session_listens(self.session, self.started, {self.inode})
 
     def peer(self, local):
         """Whose the other end of the connection from local is: "own" if it is the listener's, not yet
-        taken from its queue (no inode) or held by the proxy; "foreign" if a socket no member of the
-        tunnel holds; None if it cannot be told, for a connection still being set up or one the proxy
-        accepted and closed meanwhile. Waits at most half a second for the row."""
+        taken from its queue (no inode) or held by the proxy; "foreign" if a socket of another user; None
+        if it cannot be told, for a connection still being set up or one the proxy accepted and closed
+        meanwhile. Waits at most half a second for the row."""
         try:
             return self.judge(local)
         except (OSError, ValueError, IndexError):
@@ -216,14 +220,11 @@ class Relay:
         # changes while it is read cannot make a foreign row pass.
         if own(rows) and own(peer_sockets(self.port, local)):
             return "own"
+        # Only a socket of someone else, still there after the scan, closes the relay; an unclear answer
+        # refuses this connection. One of this user's held by no descriptor yet is the proxy's, accepted
+        # but not yet installed, or one closed meanwhile; a program of this user is out of scope.
         others = {row for row in rows if row[1] != os.getuid() and row != ("0", 0)}
-        inodes = {inode for inode, _ in rows}
-        # Only a socket of someone else closes the relay; an unclear answer refuses this connection. A
-        # socket the proxy closed after the first read is held by nobody, but has lost its inode by the
-        # read after the descriptor scan: one still there then had its file all along, outside the tunnel.
-        held = {inode for inode in inodes - {"0"} if session_listens(self.session, self.started, {f"socket:[{inode}]"})}
-        unheld = {row for row in rows if row[0] not in held | {"0"}}
-        return "foreign" if (others | unheld) & peer_sockets(self.port, local) else None
+        return "foreign" if others & peer_sockets(self.port, local) else None
 
     def watch(self):
         # poll, not select: the helper may have descriptors above 1024.

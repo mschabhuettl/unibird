@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
+import atexit
 import base64
 import errno
 import fcntl
@@ -26,9 +27,13 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-# Tests that run serve() clean up sockets in the runtime directory: never the real one, where an
-# installed helper may hold a live socket.
-os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix="unibird-test-run-")
+# Tests that run serve() clean up sockets in the runtime and the state directory: never the real ones,
+# where an installed helper may hold a live socket.
+SCRATCH = tempfile.mkdtemp(prefix="unibird-test-run-")
+atexit.register(shutil.rmtree, SCRATCH, True)
+os.environ["XDG_RUNTIME_DIR"] = SCRATCH
+os.environ["HOME"] = os.path.join(SCRATCH, "home")
+os.mkdir(os.environ["HOME"], 0o700)
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("host", ROOT / "helper/unibird.py")
@@ -1504,9 +1509,23 @@ class RelayTests(unittest.TestCase):
         # A queued connection as older kernels show it: no inode, owner 0.
         with patch.object(host, "peer_sockets", return_value={("0", 0)}):
             self.assertEqual(through(path, b"q"), b"q", "a queued connection of an older kernel was refused")
+        # A socket of this user no member holds: the proxy's, accepted but not yet in its descriptors,
+        # or one closed meanwhile. Refused, the relay stays.
+        before = tunnel.status()["refused"]
         with patch.object(host, "peer_sockets", return_value={("999999999", uid)}):
             self.assertEqual(through(path, b"z"), b"")
+        self.assertTrue(os.path.exists(path), "an unheld socket of this user closed the relay")
+        self.assertEqual(tunnel.status()["refused"], before + 1)
+        with patch.object(host, "peer_sockets", return_value={("999999999", uid + 1)}):
+            self.assertEqual(through(path, b"z"), b"")
         self.assertFalse(os.path.exists(path), "a foreign other end left the socket")
+
+    def test_a_listener_row_that_cannot_be_parsed_closes_the_relay(self):
+        tunnel = self.tunnel()
+        path = named_path(tunnel.status)
+        with patch.object(host, "listening_sockets", side_effect=IndexError("short row")):
+            self.assertEqual(through(path, b"x"), b"")
+        self.assertFalse(os.path.exists(path), "the relay stayed without a readable listener")
 
     def test_a_proxy_on_another_address_gets_no_socket(self):
         for bind in ("0.0.0.0", "::"):
@@ -1590,9 +1609,14 @@ class RelayTests(unittest.TestCase):
 
     def test_a_simultaneous_open_closed_at_once_leaves_a_socket_nobody_reads(self):
         """The other user closes its socket right after taking the connection: the other end is then a
-        socket without a file (inode 0), on older kernels with owner 0, which may count as queued. No
-        process can read from it, so nothing reaches the other user."""
-        self.simultaneous_open(collision=False, close_at_once=True)
+        socket without a file (inode 0), shown with owner 0 as a queued one (seen on 7.0). It counts as
+        queued, but no process can read from it, so what is passed on reaches nobody. The check ran and
+        saw no row of the other user it let pass."""
+        verdicts, rows = self.simultaneous_open(collision=False, close_at_once=True)
+        self.assertTrue(verdicts, "the other end was never checked")
+        if "own" in verdicts:
+            self.assertTrue(all(row == ("0", 0) or row[1] == os.getuid() for read in rows for row in read),
+                            f"a row of the other user was seen in a connection passed on: {rows}")
 
     def simultaneous_open(self, collision, close_at_once=False, mapped=False):
         if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
@@ -1641,7 +1665,18 @@ class RelayTests(unittest.TestCase):
         fake.write_text("#!/usr/bin/python3\nimport sys,subprocess,time,os\nsys.stdin.readline()\n"
                         f"subprocess.Popen([sys.executable,'-c',{proxy_code!r},os.environ['UNIBIRD_PORT']],process_group=0)\ntime.sleep(120)\n")
         fake.chmod(0o700)
-        with patch.object(host.shutil, "which", side_effect=lambda name: str(fake) if name == "openconnect" else "/unused/ocproxy"):
+        verdicts, rows = [], []
+        judge, read = host.Relay.peer, host.peer_sockets
+
+        def peer(relay, local):
+            verdicts.append(judge(relay, local))
+            return verdicts[-1]
+
+        def recorded(port, local):
+            rows.append(read(port, local))
+            return rows[-1]
+        with patch.object(host.shutil, "which", side_effect=lambda name: str(fake) if name == "openconnect" else "/unused/ocproxy"), \
+                patch.object(host.Relay, "peer", peer), patch.object(host, "peer_sockets", recorded):
             tunnel = host.Tunnel()
             self.addCleanup(tunnel.stop)
             tunnel.start(uuid.uuid4().hex)
@@ -1675,8 +1710,9 @@ class RelayTests(unittest.TestCase):
             self.assertIn("JOINED", output, "the simultaneous open was not attempted: the test proves nothing")
             self.assertEqual(received, b"", "an answer of the other user came back")
             self.assertNotIn("GOT", output, "the other user received relayed data")
-            if not close_at_once:
+            if not close_at_once or "foreign" in verdicts:
                 self.assertFalse(os.path.exists(path), "the socket stayed after the other end was found foreign")
+        return verdicts, rows
 
     def test_the_supervisor_removes_sockets_left_by_one_that_ended_hard(self):
         left = self.runtime / "unibird"
