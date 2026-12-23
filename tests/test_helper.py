@@ -1054,8 +1054,11 @@ class UninstallTests(unittest.TestCase):
                 self.assertNotIn("path", call({"action": "status"}), "not the helper of 0.1.2")
                 self.assertTrue(ours(), "no supervisor to end")
                 # Started from the old file just before the copy, not yet in the state directory.
-                late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", home / ".local/lib/unibird/unibird.py"],
+                late = subprocess.Popen([sys.executable, "-I", home / ".local/lib/unibird/unibird.py"], stdin=subprocess.PIPE,
                                         cwd="/", env=env)
+                # An editor with the file open is no helper: it is left alone.
+                editor = subprocess.Popen(["vim", home / ".local/lib/unibird/unibird.py"], executable=sys.executable,
+                                          stdin=subprocess.PIPE, cwd="/", env=dict(env, HOME="/nonexistent"))
                 reaper = threading.Thread(target=late.wait)
                 reaper.start()
                 time.sleep(.2)
@@ -1063,10 +1066,14 @@ class UninstallTests(unittest.TestCase):
                                            capture_output=True, text=True, timeout=60).stdout
                 reaper.join(timeout=5)
                 self.assertIsNotNone(late.returncode, "a helper outside the state directory outlived the install")
+                self.assertIsNone(editor.poll(), "the install ended an editor that had the helper open")
                 self.assertEqual(ours(), [], "the old supervisor or its tunnel outlived the install")
                 self.assertIn("were ended", installed)
                 self.assertIn("path", call({"action": "status"}), "the new helper does not answer")
             finally:
+                if "editor" in locals():
+                    editor.kill()
+                    editor.wait()
                 for pid in ours():
                     try:
                         os.kill(pid, signal.SIGKILL)

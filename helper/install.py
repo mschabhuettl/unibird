@@ -73,21 +73,37 @@ manifest.write_text(json.dumps({
 # A supervisor of the previous helper would keep its tunnel, answer for the old version and be adopted
 # again after the restart; it ends with its tunnel, after the new helper is in place.
 # A helper started from the old file just before the copy may not have reached the state directory
-# yet, where shutdown finds it, and would start the old supervisor again: every process of the
-# installed file is asked to end first.
+# yet, where shutdown finds it, and would start the old supervisor again: under the lock shutdown
+# returns, every helper still running the installed file is asked to end too. Only the interpreter
+# running the file counts, not an editor or pager that has it open.
 state = Path.home() / ".local/state/unibird"
 installed = str(root / "unibird.py").encode()
-running = False
-for proc in Path("/proc").iterdir():
-    try:
-        if proc.name.isdigit() and int(proc.name) != os.getpid() and installed in (proc / "cmdline").read_bytes().split(b"\0"):
-            os.kill(int(proc.name), signal.SIGTERM)
-            running = True
-    except OSError:
-        continue
+
+
+def helpers():
+    found = []
+    for proc in Path("/proc").iterdir():
+        try:
+            args = (proc / "cmdline").read_bytes().split(b"\0")
+            script = next((arg for arg in args[1:] if not arg.startswith(b"-")), None)
+            if (proc.name.isdigit() and int(proc.name) != os.getpid() and script == installed
+                    and Path(os.fsdecode(args[0])).name.startswith("python")):
+                found.append(int(proc.name))
+        except OSError:
+            continue
+    return found
+
+
+running = bool(helpers())
 # The lock exists once any helper ran here; a fresh state directory stays empty.
-if (state / "supervisor.lock").exists():
-    helper.shutdown(state).close()
+lock = helper.shutdown(state) if (state / "supervisor.lock").exists() else None
+for pid in helpers():
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+if lock:
+    lock.close()
 if running:
     print(say("A running UniBird helper and its tunnel were ended; connect again after the restart.",
               "Ein laufender UniBird-Helfer und sein Tunnel wurden beendet; nach dem Neustart erneut verbinden."))
