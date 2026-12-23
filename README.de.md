@@ -60,6 +60,8 @@ Links: Ohne Helfer verweist das Fenster auf die Release-Seite. Rechts: die optio
 
 Voraussetzungen: Thunderbird 140 ESR bis 163 (getestet mit 140.17.0esr, 162.0 und 163.0b4), Linux 5.3 oder neuer, Python 3.9 oder neuer, `openconnect` und `ocproxy`.
 
+Thunderbird 163 stellt beim ersten Start seinen Passwortspeicher auf ein neues Format um; ist ein Hauptpasswort gesetzt, fragt Thunderbird bei diesem Start danach. UniBird braucht dafür nichts. Gemessen mit neuen Profilen von 163.0b4 ohne Hauptpasswort: Die Umstellung dauerte etwa eine halbe Sekunde, zeigte nichts an, und der Schutz stand wie gewohnt.
+
 UniBird enthält ein Experiment und gibt deshalb eine Obergrenze an (`strict_max_version` 163.*). Eine neuere Thunderbird-Version deaktiviert das Add-on still, bis eine angepasste Version erscheint; dann ist der Schutz weg. Die Abrufeinstellungen des Uni-Kontos bleiben in diesem Fall ausgeschaltet, weil UniBird sie nicht mehr zurückstellen kann. Nach Berichten zur Planung von Thunderbird sollen Experiments im monatlichen Release-Kanal voraussichtlich ab Sommer 2027 nicht mehr laufen, nur noch in ESR.
 
 - Arch Linux: `openconnect` aus den offiziellen Paketquellen, `ocproxy` aus dem AUR.

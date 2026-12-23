@@ -60,6 +60,8 @@ Left: without the helper, the window points to the release page. Right: the opti
 
 Requirements: Thunderbird 140 ESR to 163 (tested with 140.17.0esr, 162.0 and 163.0b4), Linux 5.3 or newer, Python 3.9 or newer, `openconnect` and `ocproxy`.
 
+Thunderbird 163 moves its password store to a new format on its first start; if a Primary Password is set, Thunderbird asks for it at that start. UniBird needs nothing for this. Measured on new profiles of 163.0b4 without a Primary Password: the move took about half a second, showed nothing, and the protection stood as usual.
+
 UniBird contains an Experiment and therefore declares an upper limit (`strict_max_version` 163.*). A newer Thunderbird version silently disables the add-on until an adapted version appears; the protection is then gone. In this case the fetch settings of the university account stay switched off, because UniBird can no longer restore them. According to reports on Thunderbird's planning, Experiments are expected to stop running in the monthly release channel from summer 2027, and to run only in ESR.
 
 - Arch Linux: `openconnect` from the official repositories, `ocproxy` from the AUR.
