@@ -255,10 +255,10 @@
     "message": "Saved. UniBird is off for this account; its mail goes without the VPN."
   },
   "helper_outdated": {
-    "message": "The installed helper is older than this add-on. Please install the current helper from the release page; until then mail goes the previous way."
+    "message": "The helper that is running is older than this add-on. Install the current helper from the release page with python3 install.py, which also ends the old one, and restart Thunderbird; until then mail goes the previous way."
   },
   "socket_error": {
-    "message": "The helper could not set up its private socket, for instance because XDG_RUNTIME_DIR is not set and the path of the home directory is too long or has unusual characters. University mail stays blocked."
+    "message": "The helper could not set up its private socket, for instance because XDG_RUNTIME_DIR is not set and the path of the home directory is too long or has unusual characters, or because the system is too old for it (Linux before 5.3 or Python before 3.9). University mail stays blocked."
   },
   "refused_connections": {
     "message": "The helper refused $COUNT$ connections in the last ten minutes because it could not confirm that they reach the tunnel. Another program on this computer may be interfering; mail may fail meanwhile.",

@@ -69,6 +69,16 @@ manifest.write_text(json.dumps({
     "path": str(root / "unibird.py"), "type": "stdio",
     "allowed_extensions": ["unibird@mschabhuettl.github.io"]
 }, indent=2) + "\n")
+# A supervisor of the previous helper would keep its tunnel, answer for the old version and be adopted
+# again after the restart; it ends with its tunnel, after the new helper is in place.
+state = Path.home() / ".local/state/unibird"
+running = (state / "control.sock").exists()
+# The lock exists once any helper ran here; a fresh state directory stays empty.
+if (state / "supervisor.lock").exists():
+    helper.shutdown(state).close()
+if running:
+    print(say("A running UniBird helper and its tunnel were ended; connect again after the restart.",
+              "Ein laufender UniBird-Helfer und sein Tunnel wurden beendet; nach dem Neustart erneut verbinden."))
 print(say("UniBird helper installed. Restart Thunderbird.", "UniBird-Helfer installiert. Thunderbird neu starten."))
 missing = []
 if not shutil.which("openconnect"):

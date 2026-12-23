@@ -1001,6 +1001,62 @@ class UninstallTests(unittest.TestCase):
                     except OSError:
                         pass
 
+    def test_installing_over_a_running_helper_of_0_1_2_ends_its_supervisor_and_tunnel(self):
+        """Left running, the old supervisor would be adopted after the restart and answer without a path,
+        so the new add-on would stay on the old port route for the whole session."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            programs = root / "bin"
+            programs.mkdir()
+            fake = programs / "openconnect"
+            fake.write_text('#!/usr/bin/python3\nimport sys,time,subprocess\nsys.stdin.readline()\n'
+                            'subprocess.Popen(["/bin/sh","-c",sys.argv[sys.argv.index("--script")+1]],process_group=0)\n'
+                            'time.sleep(120)\n')
+            fake.chmod(0o700)
+            proxy = programs / "ocproxy"
+            proxy.write_text("#!/usr/bin/python3\nimport socket,sys,time\n"
+                             "s=socket.socket();s.bind(('127.0.0.1',int(sys.argv[sys.argv.index('-D')+1])));s.listen();time.sleep(120)\n")
+            proxy.chmod(0o700)
+            old = root / "old"
+            old.mkdir()
+            archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", "v0.1.2", "helper"])
+            subprocess.run(["tar", "-x", "-C", str(old)], input=archive, check=True)
+            home = root / "home"
+            home.mkdir()
+            env = dict(os.environ, HOME=str(home), PATH=f"{programs}:/usr/bin:/bin", LANG="C.UTF-8")
+            subprocess.run([sys.executable, old / "helper/install.py"], env=env, check=True, capture_output=True)
+            def call(message):
+                buffer = io.BytesIO()
+                host.write_message(buffer, {**message, "owner": OWNER})
+                result = subprocess.run([home / ".local/lib/unibird/unibird.py"], input=buffer.getvalue(),
+                                        env=env, capture_output=True, timeout=15, check=True)
+                return host.read_message(io.BytesIO(result.stdout))
+            def ours():
+                found = []
+                for proc in Path("/proc").iterdir():
+                    try:
+                        if f"HOME={home}".encode() in (proc / "environ").read_bytes().split(b"\0"):
+                            found.append(int(proc.name))
+                    except OSError:
+                        pass
+                return found
+            try:
+                self.assertTrue(call({"action": "start", "token": uuid.uuid4().hex})["running"])
+                named_port(lambda: call({"action": "status"}))
+                self.assertNotIn("path", call({"action": "status"}), "not the helper of 0.1.2")
+                self.assertTrue(ours(), "no supervisor to end")
+                installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True,
+                                           capture_output=True, text=True, timeout=60).stdout
+                self.assertEqual(ours(), [], "the old supervisor or its tunnel outlived the install")
+                self.assertIn("were ended", installed)
+                self.assertIn("path", call({"action": "status"}), "the new helper does not answer")
+            finally:
+                for pid in ours():
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
     def test_a_helper_request_launched_during_uninstall_leaves_no_supervisor_and_no_directory(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, HOME=home)
