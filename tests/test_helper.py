@@ -90,8 +90,9 @@ class ProtocolTests(unittest.TestCase):
 
     def test_install_manifest(self):
         with tempfile.TemporaryDirectory() as home:
-            env = dict(os.environ, HOME=home)
-            subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True)
+            env = dict(os.environ, HOME=home, LANG="C.UTF-8")
+            installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True, text=True).stdout
+            self.assertNotIn("were ended", installed, "a first install claimed to end a running helper")
             manifest = json.loads((Path(home) / ".mozilla/native-messaging-hosts/at.unibird.vpn.json").read_text())
             self.assertEqual(manifest["allowed_extensions"], ["unibird@mschabhuettl.github.io"])
             self.assertEqual(manifest["type"], "stdio")
@@ -1052,8 +1053,16 @@ class UninstallTests(unittest.TestCase):
                 named_port(lambda: call({"action": "status"}))
                 self.assertNotIn("path", call({"action": "status"}), "not the helper of 0.1.2")
                 self.assertTrue(ours(), "no supervisor to end")
+                # Started from the old file just before the copy, not yet in the state directory.
+                late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", home / ".local/lib/unibird/unibird.py"],
+                                        cwd="/", env=env)
+                reaper = threading.Thread(target=late.wait)
+                reaper.start()
+                time.sleep(.2)
                 installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True,
                                            capture_output=True, text=True, timeout=60).stdout
+                reaper.join(timeout=5)
+                self.assertIsNotNone(late.returncode, "a helper outside the state directory outlived the install")
                 self.assertEqual(ours(), [], "the old supervisor or its tunnel outlived the install")
                 self.assertIn("were ended", installed)
                 self.assertIn("path", call({"action": "status"}), "the new helper does not answer")
@@ -1598,6 +1607,21 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(tunnel.status()["refused"], before + 2)
         self.assertEqual(through(path, b"y"), b"y")
 
+    def test_a_row_without_a_file_counts_as_queued_only_while_established_or_half_open(self):
+        """Queued: ESTABLISHED, or SYN_RECV when the listener's queue was full as the handshake ended. A
+        closed socket (FIN_WAIT1, FIN_WAIT2, CLOSING, TIME_WAIT, LAST_ACK) reads "-"; a socket with a
+        file keeps its inode in any state."""
+        def row(state, inode, uid=0):
+            return (f"   0: 0100007F:1F90 0100007F:D431 {state} 00000000:00000000 00:00000000 00000000 "
+                    f"{uid:5} 0 {inode} 1 0000000000000000 20 4 30 10 -1")
+        header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"
+        for state, inode, expected in (("01", 0, "0"), ("03", 0, "0"), ("04", 0, "-"), ("05", 0, "-"), ("06", 0, "-"),
+                                       ("08", 0, "-"), ("09", 0, "-"), ("0B", 0, "-"), ("04", 4242, "4242")):
+            with self.subTest(state=state, inode=inode):
+                tables = {"/proc/net/tcp": f"{header}\n{row(state, inode)}\n", "/proc/net/tcp6": f"{header}\n"}
+                with patch.object(host.Path, "read_text", autospec=True, side_effect=lambda path: tables[str(path)]):
+                    self.assertEqual(host.peer_sockets(0x1F90, 0xD431), {(expected, 0)})
+
     def test_a_listener_row_that_cannot_be_parsed_closes_the_relay(self):
         tunnel = self.tunnel()
         path = named_path(tunnel.status)
@@ -1791,7 +1815,8 @@ class RelayTests(unittest.TestCase):
         """The other user writes a fake proxy reply into the connection and closes: those bytes must not
         reach Thunderbird, whatever the kernel shows for the closed socket."""
         verdicts, rows = self.simultaneous_open(collision=False, close_at_once=True, send_first=True)
-        self.assertTrue(verdicts, "the other end was never checked")
+        self.assertTrue(any(row[0] == "-" for read in rows for row in read),
+                        f"the check never saw the closed socket: the test proves nothing: {rows}")
 
     def simultaneous_open(self, collision, close_at_once=False, mapped=False, send_first=False):
         if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:

@@ -105,8 +105,9 @@ def peer_sockets(port, local):
     port: the rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table. The
     owner is the user that made the socket; a connection a listener accepts, or still holds in its
     queue, is its listener's. A row without a file (inode 0) is a queued connection only while it is
-    established; a closed socket (an orphan in FIN_WAIT, CLOSING, LAST_ACK or TIME_WAIT) shows inode 0 too,
-    may hold bytes its user wrote before closing, and shows owner 0 on some kernels: its inode reads "-".
+    established, or in SYN_RECV when the listener's queue was full as the handshake ended; a closed socket
+    (an orphan in FIN_WAIT, CLOSING, LAST_ACK or TIME_WAIT) shows inode 0 too, may hold bytes its user wrote
+    before closing, and shows owner 0 on some kernels: its inode reads "-".
     A set: a table read while it changes may show a row twice. A table that
     cannot be read, or a row that cannot be parsed, raises; only a missing IPv6 table (IPv6 switched
     off, so no such socket can exist) is skipped."""
@@ -122,7 +123,7 @@ def peer_sockets(port, local):
             fields = line.split()
             (near, near_port), (far, far_port) = (field.rsplit(":", 1) for field in fields[1:3])
             if near in LOOPBACKS and far in LOOPBACKS and int(near_port, 16) == port and int(far_port, 16) == local:
-                found.add((fields[9] if fields[9] != "0" or fields[3] == "01" else "-", int(fields[7])))
+                found.add((fields[9] if fields[9] != "0" or fields[3] in ("01", "03") else "-", int(fields[7])))
     return found
 # A socket path the add-on takes into a file URL unchanged: at most the 103 bytes Thunderbird's network
 # address holds for a Unix socket, without characters a URL would read differently.

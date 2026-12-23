@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 
 # Messages in English, in German where the environment asks for German messages.
@@ -71,8 +72,19 @@ manifest.write_text(json.dumps({
 }, indent=2) + "\n")
 # A supervisor of the previous helper would keep its tunnel, answer for the old version and be adopted
 # again after the restart; it ends with its tunnel, after the new helper is in place.
+# A helper started from the old file just before the copy may not have reached the state directory
+# yet, where shutdown finds it, and would start the old supervisor again: every process of the
+# installed file is asked to end first.
 state = Path.home() / ".local/state/unibird"
-running = (state / "control.sock").exists()
+installed = str(root / "unibird.py").encode()
+running = False
+for proc in Path("/proc").iterdir():
+    try:
+        if proc.name.isdigit() and int(proc.name) != os.getpid() and installed in (proc / "cmdline").read_bytes().split(b"\0"):
+            os.kill(int(proc.name), signal.SIGTERM)
+            running = True
+    except OSError:
+        continue
 # The lock exists once any helper ran here; a fresh state directory stays empty.
 if (state / "supervisor.lock").exists():
     helper.shutdown(state).close()
