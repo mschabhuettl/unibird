@@ -841,16 +841,18 @@ class DirectoryRuleTests(unittest.TestCase):
     def test_only_a_private_group_of_the_user_counts_as_the_user(self):
         user = pwd.struct_passwd(("me", "x", 1000, 1000, "", "/var/empty", "/bin/sh"))
         other = pwd.struct_passwd(("you", "x", 1001, 1000, "", "/var/empty", "/bin/sh"))
-        def group(members):
-            return grp.struct_group(("me", "x", 1000, members))
+        def group(members, name="me"):
+            return grp.struct_group((name, "x", 1000, members))
         cases = [(1000, [], [user], True), (1000, ["me"], [user], True), (1001, [], [user], False),
-                 (1000, ["you"], [user], False), (1000, [], [user, other], False)]
-        for gid, members, accounts, expected in cases:
-            with self.subTest(gid=gid, members=members, accounts=[a.pw_name for a in accounts]), \
+                 (1000, ["you"], [user], False), (1000, [], [user, other], False),
+                 # A shared primary group whose other accounts are not listed: its name tells it.
+                 (1000, [], [user], False, "users")]
+        for gid, members, accounts, expected, *name in cases:
+            with self.subTest(gid=gid, members=members, accounts=[a.pw_name for a in accounts], name=name), \
                     patch.object(host.os, "getuid", return_value=1000), \
                     patch.object(host.pwd, "getpwuid", return_value=user), \
                     patch.object(host.pwd, "getpwall", return_value=accounts), \
-                    patch.object(host.grp, "getgrgid", return_value=group(members)):
+                    patch.object(host.grp, "getgrgid", return_value=group(members, *name)):
                 self.assertEqual(host.own_group(gid), expected)
 
     def test_home_and_every_step_need_the_user_as_owner_and_no_writer_besides(self):
@@ -1019,8 +1021,13 @@ class UninstallTests(unittest.TestCase):
             proxy.chmod(0o700)
             old = root / "old"
             old.mkdir()
-            archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", "v0.1.2", "helper"])
-            subprocess.run(["tar", "-x", "-C", str(old)], input=archive, check=True)
+            try:
+                archive = subprocess.run(["git", "-C", str(ROOT), "archive", "v0.1.2", "helper"], capture_output=True)
+            except FileNotFoundError:
+                archive = None
+            if archive is None or archive.returncode != 0:
+                self.skipTest("needs the repository with the tag v0.1.2")
+            subprocess.run(["tar", "-x", "-C", str(old)], input=archive.stdout, check=True)
             home = root / "home"
             home.mkdir()
             env = dict(os.environ, HOME=str(home), PATH=f"{programs}:/usr/bin:/bin", LANG="C.UTF-8")
@@ -1584,9 +1591,12 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(through(path, b"z"), b"")
         self.assertTrue(os.path.exists(path), "an unheld socket of this user closed the relay")
         self.assertEqual(tunnel.status()["refused"], before + 1)
+        # Another user's socket: refused too, the relay stays, so nobody else can end the tunnel.
         with patch.object(host, "peer_sockets", return_value={("999999999", uid + 1)}):
             self.assertEqual(through(path, b"z"), b"")
-        self.assertFalse(os.path.exists(path), "a foreign other end left the socket")
+        self.assertTrue(os.path.exists(path), "a foreign other end closed the relay")
+        self.assertEqual(tunnel.status()["refused"], before + 2)
+        self.assertEqual(through(path, b"y"), b"y")
 
     def test_a_listener_row_that_cannot_be_parsed_closes_the_relay(self):
         tunnel = self.tunnel()
@@ -1640,7 +1650,9 @@ class RelayTests(unittest.TestCase):
                     finally:
                         parent.chmod(0o700)
             # The private group counts as the user, as below HOME (umask 0002 setups).
-            if host.own_group(os.getgid()):
+            with self.subTest("private group"):
+                if not host.own_group(os.getgid()):
+                    self.skipTest("the primary group is not a private one")
                 parent.chmod(0o770)
                 try:
                     with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(parent / "run")}):
@@ -1683,7 +1695,9 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(host.loose_ancestor(hop / "loop/x"), hop / "loop")
             # An ACL on a directory above: the private group no longer counts as the user.
             # (shutil.which is patched for the tunnel here.)
-            if host.own_group(os.getgid()) and subprocess.run(["sh", "-c", "command -v setfacl"], capture_output=True).returncode == 0:
+            with self.subTest("ACL above"):
+                if not host.own_group(os.getgid()) or subprocess.run(["sh", "-c", "command -v setfacl"], capture_output=True).returncode != 0:
+                    self.skipTest("needs a private primary group and setfacl")
                 parent.chmod(0o770)
                 subprocess.run(["setfacl", "-m", "u:nobody:rwx", str(parent)], check=True)
                 try:
@@ -1691,7 +1705,9 @@ class RelayTests(unittest.TestCase):
                 finally:
                     subprocess.run(["setfacl", "-b", str(parent)], check=True)
                     parent.chmod(0o700)
-            if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode == 0:
+            with self.subTest("another user's link and sticky directory"):
+                if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
+                    self.skipTest("needs sudo to nobody")
                 # A link of someone else in a sticky directory: they may replace it; HOME as such a link too.
                 foreign = Path("/tmp") / f"unibird-test-{uuid.uuid4().hex}"
                 subprocess.run(["sudo", "-n", "-u", "nobody", "ln", "-s", str(parent), str(foreign)], check=True)
@@ -1764,23 +1780,26 @@ class RelayTests(unittest.TestCase):
         """The same from an IPv6 socket bound to ::ffff:127.0.0.1: its row is in the IPv6 table."""
         self.simultaneous_open(collision=False, mapped=True)
 
-    def test_a_simultaneous_open_closed_at_once_leaves_a_socket_nobody_reads(self):
+    def test_a_simultaneous_open_closed_at_once_is_refused(self):
         """The other user closes its socket right after taking the connection: the other end is then a
-        socket without a file (inode 0), shown with owner 0 as a queued one (seen on 7.0). It counts as
-        queued, but no process can read from it, so what is passed on reaches nobody. The check ran and
-        saw no row of the other user it let pass."""
+        socket without a file (inode 0) with owner 0, as a queued connection shows on older kernels (seen
+        on 7.0, 6.8 and 6.1), but no longer established. It is refused."""
         verdicts, rows = self.simultaneous_open(collision=False, close_at_once=True)
         self.assertTrue(verdicts, "the other end was never checked")
-        if "own" in verdicts:
-            self.assertTrue(all(row == ("0", 0) or row[1] == os.getuid() for read in rows for row in read),
-                            f"a row of the other user was seen in a connection passed on: {rows}")
 
-    def simultaneous_open(self, collision, close_at_once=False, mapped=False):
+    def test_a_simultaneous_open_that_sends_before_closing_passes_nothing_on(self):
+        """The other user writes a fake proxy reply into the connection and closes: those bytes must not
+        reach Thunderbird, whatever the kernel shows for the closed socket."""
+        verdicts, rows = self.simultaneous_open(collision=False, close_at_once=True, send_first=True)
+        self.assertTrue(verdicts, "the other end was never checked")
+
+    def simultaneous_open(self, collision, close_at_once=False, mapped=False, send_first=False):
         if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode != 0:
             self.skipTest("needs sudo to nobody")
         attacker = textwrap.dedent("""
             import socket, sys, time
-            P, close_at_once, mapped = int(sys.argv[1]), sys.argv[2] == "close", sys.argv[3] == "mapped"
+            P, close_at_once, mapped = int(sys.argv[1]), sys.argv[2] in ("close", "send"), sys.argv[3] == "mapped"
+            send_first = sys.argv[2] == "send"
             family, host = (socket.AF_INET6, "::ffff:127.0.0.1") if mapped else (socket.AF_INET, "127.0.0.1")
             pool = []
             for _ in range(8):
@@ -1805,6 +1824,8 @@ class RelayTests(unittest.TestCase):
                         try:
                             s.connect((host, lp)); print("JOINED", lp, flush=True)
                             if close_at_once:
+                                if send_first:
+                                    s.sendall(b"\\x05\\x00 reply-from-other-user\\n")
                                 s.close(); continue
                             s.setblocking(False); conns.append(s)
                         except OSError: pass
@@ -1843,7 +1864,7 @@ class RelayTests(unittest.TestCase):
                 listens = patch.object(host, "session_listens", side_effect=lambda session, started, inodes:
                                        True if inodes != {tunnel.relay.inode} and tunnel.relay else original(session, started, inodes))
             other = subprocess.Popen(["sudo", "-n", "-u", "nobody", sys.executable, "-I", "-c", attacker, str(tunnel.port),
-                                      "close" if close_at_once else "keep", "mapped" if mapped else "plain"],
+                                      "send" if send_first else "close" if close_at_once else "keep", "mapped" if mapped else "plain"],
                                      cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
                 self.assertEqual(other.stdout.readline().strip(), "BOUND")
@@ -1867,8 +1888,9 @@ class RelayTests(unittest.TestCase):
             self.assertIn("JOINED", output, "the simultaneous open was not attempted: the test proves nothing")
             self.assertEqual(received, b"", "an answer of the other user came back")
             self.assertNotIn("GOT", output, "the other user received relayed data")
-            if not close_at_once or "foreign" in verdicts:
-                self.assertFalse(os.path.exists(path), "the socket stayed after the other end was found foreign")
+            self.assertNotIn("own", verdicts, f"the other user's end passed the check: {rows}")
+            # Refused, not closed: another user cannot end the tunnel this way.
+            self.assertTrue(os.path.exists(path), "a refused connection removed the socket")
         return verdicts, rows
 
     def test_the_supervisor_removes_sockets_left_by_one_that_ended_hard(self):

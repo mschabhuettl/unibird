@@ -104,7 +104,10 @@ def peer_sockets(port, local):
     """Inode number and owner of the sockets at the other end of a loopback connection from local to
     port: the rows with local address 127.0.0.1:port and remote 127.0.0.1:local, in either table. The
     owner is the user that made the socket; a connection a listener accepts, or still holds in its
-    queue, is its listener's. A set: a table read while it changes may show a row twice. A table that
+    queue, is its listener's. A row without a file (inode 0) is a queued connection only while it is
+    established; a closed socket (an orphan in FIN_WAIT, CLOSING, LAST_ACK or TIME_WAIT) shows inode 0 too,
+    may hold bytes its user wrote before closing, and shows owner 0 on some kernels: its inode reads "-".
+    A set: a table read while it changes may show a row twice. A table that
     cannot be read, or a row that cannot be parsed, raises; only a missing IPv6 table (IPv6 switched
     off, so no such socket can exist) is skipped."""
     found = set()
@@ -119,7 +122,7 @@ def peer_sockets(port, local):
             fields = line.split()
             (near, near_port), (far, far_port) = (field.rsplit(":", 1) for field in fields[1:3])
             if near in LOOPBACKS and far in LOOPBACKS and int(near_port, 16) == port and int(far_port, 16) == local:
-                found.add((fields[9], int(fields[7])))
+                found.add((fields[9] if fields[9] != "0" or fields[3] == "01" else "-", int(fields[7])))
     return found
 # A socket path the add-on takes into a file URL unchanged: at most the 103 bytes Thunderbird's network
 # address holds for a Unix socket, without characters a URL would read differently.
@@ -194,10 +197,10 @@ class Relay:
         return listener == (LOOPBACK, os.getuid()) and session_listens(self.session, self.started, {self.inode})
 
     def peer(self, local):
-        """Whose the other end of the connection from local is: "own" if it is the listener's, not yet
-        taken from its queue (no inode) or held by the proxy; "foreign" if a socket of another user; None
-        if it cannot be told, for a connection still being set up or one the proxy accepted and closed
-        meanwhile. Waits at most half a second for the row."""
+        """Whether the other end of the connection from local is the listener's: "own" if not yet taken
+        from its queue (no inode, established) or held by the proxy; None for anything else (a socket of
+        another user, a closed one, a connection still being set up or one the proxy accepted and closed
+        meanwhile). Waits at most half a second for the row."""
         try:
             return self.judge(local)
         except (OSError, ValueError, IndexError):
@@ -211,8 +214,7 @@ class Relay:
 
         def own(rows):
             # The owner first: inode numbers repeat once their counter wraps, a socket's owner cannot be
-            # faked. A socket without a file (inode 0: queued in the listener, orphaned or closing) shows
-            # owner 0 on kernels before 6.16 or so, and nobody can read from it.
+            # faked. A queued connection (inode 0) shows owner 0 on kernels before 6.16 or so.
             inodes = {inode for inode, _ in rows}
             return (bool(rows) and all(row[1] == os.getuid() or row == ("0", 0) for row in rows)
                     and (inodes == {"0"} or (len(inodes) == 1 and session_listens(self.session, self.started, {f"socket:[{next(iter(inodes))}]"}))))
@@ -220,11 +222,9 @@ class Relay:
         # changes while it is read cannot make a foreign row pass.
         if own(rows) and own(peer_sockets(self.port, local)):
             return "own"
-        # Only a socket of someone else, still there after the scan, closes the relay; an unclear answer
-        # refuses this connection. One of this user's held by no descriptor yet is the proxy's, accepted
-        # but not yet installed, or one closed meanwhile; a program of this user is out of scope.
-        others = {row for row in rows if row[1] != os.getuid() and row != ("0", 0)}
-        return "foreign" if others & peer_sockets(self.port, local) else None
+        # Anything else refuses only this connection, a socket of another user too: checks (a) and (c)
+        # still hold for the next one, and closing the relay would let another user end the tunnel.
+        return None
 
     def watch(self):
         # poll, not select: the helper may have descriptors above 1024.
@@ -260,9 +260,9 @@ class Relay:
                 if not self.owned():
                     self.close()
                 return
-            peer = self.peer(upstream.getsockname()[1]) if self.owned() else "foreign"
+            peer = self.peer(upstream.getsockname()[1]) if self.owned() else "lost"
             if peer != "own":
-                if peer == "foreign":
+                if peer == "lost":
                     self.close()
                 else:
                     with self.guard:
@@ -564,11 +564,12 @@ class Uninstalled(Exception):
 
 
 def own_group(gid):
-    """True for the user's private group (umask 0002 setups): the user's primary group, with
-    no other member and no other known account having it as primary group. Write access for
-    such a group is no risk."""
+    """True for the user's private group (umask 0002 setups): the user's primary group, named as
+    the user, with no other member and no other known account having it as primary group. Write
+    access for such a group is no risk. The name rules out a shared primary group such as "users"
+    from a directory service, whose other accounts getpwall may not list."""
     user = pwd.getpwuid(os.getuid())
-    return (gid == user.pw_gid and not [name for name in grp.getgrgid(gid).gr_mem if name != user.pw_name]
+    return (gid == user.pw_gid and grp.getgrgid(gid).gr_name == user.pw_name and not [name for name in grp.getgrgid(gid).gr_mem if name != user.pw_name]
             and not [entry for entry in pwd.getpwall() if entry.pw_gid == gid and entry.pw_uid != user.pw_uid])
 
 
