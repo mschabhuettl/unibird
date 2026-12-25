@@ -41,6 +41,11 @@ TICK = 5
 COLLIDING = {"0100007F", "00000000", "0" * 32, "0000000000000000FFFF00000100007F", "0000000000000000FFFF000000000000"}
 
 
+def openconnect():
+    """Debian puts openconnect into /usr/sbin, which a desktop user's PATH does not have."""
+    return shutil.which("openconnect") or shutil.which("openconnect", path="/usr/sbin:/sbin")
+
+
 def listening_sockets(port):
     """One snapshot of the sockets listening on port: inode name to address and owner."""
     sockets = {}
@@ -394,7 +399,7 @@ class Tunnel:
 
     def status(self):
         missing = []
-        if not shutil.which("openconnect"):
+        if not openconnect():
             missing.append("openconnect")
         if not (shutil.which("ocproxy") or shutil.which("tunsocks")):
             missing.append("ocproxy")
@@ -477,7 +482,7 @@ class Tunnel:
         # the script with /bin/sh; the port comes from the environment, which only this user
         # can read, and so stays out of openconnect's world-readable command line.
         script = shlex.quote(proxy) + ' -D "$UNIBIRD_PORT"'
-        command = [shutil.which("openconnect"), "--cookie-on-stdin", "--non-inter",
+        command = [openconnect(), "--cookie-on-stdin", "--non-inter",
                    "--useragent", "AnyConnect Linux_64 4.10.07061", "--script-tun",
                    "--script", script, GATEWAY]
         env = dict(os.environ, LC_ALL="C", UNIBIRD_PORT=str(self.port))

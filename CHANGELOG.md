@@ -2,6 +2,7 @@
 
 ## 0.1.4
 
+- The helper and `install.py` also find `openconnect` in `/usr/sbin` and `/sbin` when `PATH` has none. On Debian a desktop user's `PATH` lacks `/usr/sbin`, so `install.py` reported it missing and UniBird showed "Helper missing" although it was installed.
 ## 0.1.3
 
 - Thunderbird no longer connects to the tunnel proxy's port, but to a socket of the helper that only your user can reach. The helper passes a connection on only while the tunnel's own proxy holds its port, and removes the socket at once when the proxy ends. Another program, also one of another user, that takes the port of a dead proxy no longer gets university mail. Install the new helper as well: with an older helper UniBird keeps the previous way and asks in its window to update it.

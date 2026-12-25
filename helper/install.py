@@ -109,7 +109,7 @@ if running:
               "Ein laufender UniBird-Helfer und sein Tunnel wurden beendet; nach dem Neustart erneut verbinden."))
 print(say("UniBird helper installed. Restart Thunderbird.", "UniBird-Helfer installiert. Thunderbird neu starten."))
 missing = []
-if not shutil.which("openconnect"):
+if not helper.openconnect():
     missing.append("openconnect")
 if not (shutil.which("ocproxy") or shutil.which("tunsocks")):
     missing.append("ocproxy")

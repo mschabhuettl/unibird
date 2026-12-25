@@ -73,9 +73,21 @@ class ProtocolTests(unittest.TestCase):
         with patch.object(host.shutil, "which", return_value=None):
             self.assertEqual(host.Tunnel().status()["missing"], ["openconnect", "ocproxy"])
 
+    def test_openconnect_outside_path(self):
+        # Debian: openconnect in /usr/sbin, which a desktop user's PATH lacks.
+        sbin = lambda name, path=None: "/usr/sbin/openconnect" if name == "openconnect" and path == "/usr/sbin:/sbin" else None
+        with patch.object(host.shutil, "which", side_effect=sbin):
+            self.assertEqual(host.openconnect(), "/usr/sbin/openconnect")
+            self.assertEqual(host.Tunnel().status()["missing"], ["ocproxy"])
+        # One on PATH comes first.
+        with patch.object(host.shutil, "which", side_effect=lambda name, path=None: "/opt/bin/openconnect" if path is None else "/usr/sbin/openconnect"):
+            self.assertEqual(host.openconnect(), "/opt/bin/openconnect")
+
     def test_install_and_uninstall_speak_english_and_german_in_a_german_environment(self):
-        for env_lang, expected in ((dict(LANG="C.UTF-8"), ("UniBird helper installed", "Missing: openconnect, ocproxy", "UniBird helper removed")),
-                                   (dict(LANG="de_AT.UTF-8"), ("UniBird-Helfer installiert", "Fehlt: openconnect, ocproxy", "UniBird-Helfer entfernt")),
+        # The installer also looks in /usr/sbin and /sbin, so the expected list depends on this machine.
+        missing = "ocproxy" if shutil.which("openconnect", path="/usr/sbin:/sbin") else "openconnect, ocproxy"
+        for env_lang, expected in ((dict(LANG="C.UTF-8"), ("UniBird helper installed", f"Missing: {missing}", "UniBird helper removed")),
+                                   (dict(LANG="de_AT.UTF-8"), ("UniBird-Helfer installiert", f"Fehlt: {missing}", "UniBird-Helfer entfernt")),
                                    (dict(LANG="de_AT.UTF-8", LC_MESSAGES="en_GB.UTF-8"), ("UniBird helper installed", "Missing:", "UniBird helper removed")),
                                    (dict(LANG="en_GB.UTF-8", LC_ALL="de_DE.UTF-8"), ("UniBird-Helfer installiert", "Fehlt:", "UniBird-Helfer entfernt"))):
             with self.subTest(**env_lang), tempfile.TemporaryDirectory() as home:

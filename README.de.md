@@ -66,6 +66,7 @@ UniBird enthält ein Experiment und gibt deshalb eine Obergrenze an (`strict_max
 
 - Arch Linux: `openconnect` aus den offiziellen Paketquellen, `ocproxy` aus dem AUR.
 - Fedora: `sudo dnf install openconnect ocproxy`.
+- Der Helfer und `install.py` suchen `openconnect` im `PATH`, dann in `/usr/sbin` und `/sbin`, wohin Debian und Ubuntu es legen und die im `PATH` eines Desktop-Benutzers oft fehlen.
 - Fehlt `ocproxy`, verwendet der Helfer `tunsocks`, falls installiert. Dieser Weg ist nicht getestet: Es gibt weder einen Test mit `tunsocks` noch einen Nachbau davon.
 
 Die Dateien liegen auf der Release-Seite: https://github.com/mschabhuettl/unibird/releases. Dort von der neuesten Version das Add-on `unibird-<Version>.xpi`, das Helferarchiv `unibird-helper-<Version>.tar.gz` und `SHA256SUMS` laden.
