@@ -1,7 +1,7 @@
 # Maintainer: Matthias Schabhüttl <63157170+mschabhuettl@users.noreply.github.com>
 # SPDX-License-Identifier: MPL-2.0
 pkgname=unibird-helper
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc="Native messaging helper of the UniBird Thunderbird add-on: uniVPN through openconnect and ocproxy"
 arch=('any')
@@ -9,7 +9,7 @@ url="https://github.com/mschabhuettl/unibird"
 license=('MPL-2.0')
 depends=('python' 'openconnect' 'ocproxy')
 source=("https://github.com/mschabhuettl/unibird/releases/download/v$pkgver/unibird-helper-$pkgver.tar.gz")
-sha256sums=('3dffb4ec156a46b158bb65fbfe2b069f4f65f3ade3f4680e0348a49810c7da05')
+sha256sums=('42425e5d20021d0a4d5a7983d4635dc024c8dc8f93688f7dc1f156f5268015ba')
 
 package() {
   cd "unibird-helper-$pkgver"

@@ -3,9 +3,9 @@
     "unibird@mschabhuettl.github.io": {
       "updates": [
         {
-          "version": "0.1.2",
-          "update_link": "https://github.com/mschabhuettl/unibird/releases/download/v0.1.2/unibird-0.1.2.xpi",
-          "update_hash": "sha256:1863a30dffd4d86a85ebb560e21ab470cf45c24e05c5c712c1991423e12be6f4",
+          "version": "0.1.3",
+          "update_link": "https://github.com/mschabhuettl/unibird/releases/download/v0.1.3/unibird-0.1.3.xpi",
+          "update_hash": "sha256:ead7cdcb36c64dcbd8cfa2d414d69f16c9e4cf35097c398ea594559a29afa85e",
           "applications": {
             "gecko": {
               "strict_min_version": "140.0",
