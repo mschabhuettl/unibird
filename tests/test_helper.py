@@ -949,6 +949,77 @@ class DirectoryRuleTests(unittest.TestCase):
                 lock.close()
 
 
+class PidReuseTests(unittest.TestCase):
+    """A process that ends between the check and the signal: the kernel may give its id to a new
+    process at once, so no signal may go out by that id afterwards."""
+
+    def setUp(self):
+        self.stale, self.sent = set(), []
+        real = os.kill
+        def kill(pid, sig):
+            if pid in self.stale:
+                self.sent.append((pid, sig))
+            return real(pid, sig)
+        patcher = patch.object(host.os, "kill", kill)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def end(self, process):
+        process.kill()
+        process.wait()
+        self.stale.add(process.pid)
+
+    def ends_after_reading(self, process):
+        """The process ends right after its command line was read, as if it exited on its own."""
+        real = Path.read_bytes
+        def read_bytes(path):
+            data = real(path)
+            if str(path) == f"/proc/{process.pid}/cmdline" and process.returncode is None:
+                self.end(process)
+            return data
+        return patch.object(Path, "read_bytes", read_bytes)
+
+    def sleepers(self, command, **kwargs):
+        processes = [subprocess.Popen(command, **kwargs) for _ in range(2)]
+        for process in processes:
+            self.addCleanup(lambda p=process: (p.kill(), p.wait()))
+        # Reaped at once, as Thunderbird does: a zombie would keep shutdown waiting.
+        threading.Thread(target=processes[1].wait, daemon=True).start()
+        return processes
+
+    def test_shutdown_signals_no_process_that_ended_after_its_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            raced, other = self.sleepers([sys.executable, "-I", "-c", "import time; time.sleep(60)", "unibird.py"], cwd=directory)
+            with self.ends_after_reading(raced):
+                host.shutdown(Path(directory)).close()
+            self.assertEqual(self.sent, [], "a signal went out by the id of a process that had ended")
+            self.assertEqual(other.wait(5), -signal.SIGTERM)
+
+    def test_installer_signals_no_process_that_ended_after_its_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "unibird.py"
+            script.write_text("import time\ntime.sleep(60)\n")
+            raced, other = self.sleepers([sys.executable, "-I", str(script)])
+            with self.ends_after_reading(raced):
+                host.end_installed(str(script).encode())
+            self.assertEqual(self.sent, [], "a signal went out by the id of a process that had ended")
+            self.assertEqual(other.wait(5), -signal.SIGTERM)
+
+    def test_ending_a_session_signals_no_member_that_ended_after_the_scan(self):
+        member = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(lambda: (member.kill(), member.wait()))
+        started = host.process_stat(member.pid)[1]
+        scan = host.session_members
+        def scan_then_end(session, since):
+            found = scan(session, since)
+            if member.returncode is None:
+                self.end(member)
+            return found
+        with patch.object(host, "session_members", scan_then_end):
+            host.end_session(member.pid, started)
+        self.assertEqual(self.sent, [], "a signal went out by the id of a process that had ended")
+
+
 class UninstallTests(unittest.TestCase):
     def test_reaping_keeps_a_record_that_a_new_tunnel_wrote_meanwhile(self):
         with tempfile.TemporaryDirectory() as directory:

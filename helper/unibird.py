@@ -301,14 +301,34 @@ class Relay:
             os.write(self.wake[1], b"x")
 
 
+def signal_checked(pid, sig, check):
+    """Sends sig only if check(pid) holds for the process a pidfd holds since before the check.
+    Should it end after the check and its id go to a new process, the signal reaches nobody.
+    Returns what check returned when the signal went out, else None."""
+    try:
+        pidfd = os.pidfd_open(pid)
+    except OSError:
+        return None
+    try:
+        found = check(pid)
+        if found:
+            signal.pidfd_send_signal(pidfd, sig)
+            return found
+    except OSError:
+        pass
+    finally:
+        os.close(pidfd)
+    return None
+
+
 def end_session(session, started, leader=None):
     """SIGTERM to every member, then SIGKILL to what is left; never a foreign process."""
+    def member(pid):
+        stat = process_stat(pid)
+        return stat and stat[0] == session and stat[1] >= started
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for pid in session_members(session, started):
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                pass
+            signal_checked(pid, sig, member)
         if sig == signal.SIGTERM:
             if leader is not None:
                 try:
@@ -751,15 +771,18 @@ def shutdown(directory):
     lock = open(directory / "supervisor.lock", "a+b")
     fcntl.flock(lock, fcntl.LOCK_EX)
     (directory / "control.sock").unlink(missing_ok=True)
+    here = str(directory.resolve())
+    def helper_here(pid):
+        proc = Path(f"/proc/{pid}")
+        if os.readlink(proc / "cwd") == here and b"unibird.py" in (proc / "cmdline").read_bytes():
+            return process_stat(pid)
+        return None
     helpers = []
     for proc in Path("/proc").iterdir():
-        try:
-            if (proc.name.isdigit() and int(proc.name) != os.getpid() and os.readlink(proc / "cwd") == str(directory.resolve())
-                    and b"unibird.py" in (proc / "cmdline").read_bytes()):
-                helpers.append((int(proc.name), process_stat(proc.name)))
-                os.kill(int(proc.name), signal.SIGTERM)
-        except OSError:
-            continue
+        if proc.name.isdigit() and int(proc.name) != os.getpid():
+            stat = signal_checked(int(proc.name), signal.SIGTERM, helper_here)
+            if stat:
+                helpers.append((int(proc.name), stat))
     fcntl.flock(lock, fcntl.LOCK_UN)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and any(process_stat(pid) == stat for pid, stat in helpers):
@@ -792,10 +815,7 @@ def installed_helpers(installed):
 def end_installed(installed):
     """Asks every process still running the installed file to end."""
     for pid in installed_helpers(installed):
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
+        signal_checked(pid, signal.SIGTERM, lambda pid: runs_file(pid, installed))
 
 
 def request(message):
