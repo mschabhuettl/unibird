@@ -2,6 +2,8 @@
 
 ## 0.1.4
 
+- `install.py` also names the packages for Debian and Ubuntu, and says that UniBird finds missing programs once they are installed. The UniBird window in the state "Helper missing" says that the state also means missing programs and how to find out which.
+- The helper and `install.py` end processes only through a process descriptor taken before the check, so a process ID that the system gave to a new process in between is never signalled.
 - The helper and `install.py` also find `openconnect` in `/usr/sbin` and `/sbin` when `PATH` has none. On Debian a desktop user's `PATH` lacks `/usr/sbin`, so `install.py` reported it missing and UniBird showed "Helper missing" although it was installed.
 ## 0.1.3
 

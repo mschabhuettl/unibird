@@ -269,7 +269,7 @@
     }
   },
   "helper_where": {
-    "message": "UniBird needs its helper program on this computer. It is on the release page, with instructions."
+    "message": "UniBird needs its helper program on this computer, and the programs openconnect and ocproxy. The helper is on the release page, with instructions. If it is installed already, run python3 install.py from its archive again: it names what is missing."
   },
   "releases": {
     "message": "Open release page"

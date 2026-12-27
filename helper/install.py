@@ -99,3 +99,6 @@ if missing:
     print(say("Arch Linux: openconnect (repository), ocproxy (AUR).", "Arch Linux: openconnect (Repository), ocproxy (AUR)."))
     print(say("Fedora: openconnect, ocproxy. If not available: tunsocks in place of the proxy.",
               "Fedora: openconnect, ocproxy. Falls nicht verfügbar: tunsocks als Proxy-Ersatz."))
+    print("Debian, Ubuntu: sudo apt install openconnect ocproxy")
+    print(say("Until then UniBird shows \"Helper missing\"; once they are installed, it finds them within about a minute, without installing the helper again.",
+              "Bis dahin zeigt UniBird „Helfer fehlt“; sind sie installiert, findet es sie nach etwa einer Minute, ohne den Helfer neu zu installieren."))

@@ -98,6 +98,8 @@ class ProtocolTests(unittest.TestCase):
                 removed = subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True, text=True).stdout
                 self.assertIn(expected[0], installed)
                 self.assertIn(expected[1], installed)
+                # A Debian or Ubuntu user is told the packages too.
+                self.assertIn("Debian, Ubuntu: sudo apt install openconnect ocproxy", installed)
                 self.assertIn(expected[2], removed)
 
     def test_install_manifest(self):
