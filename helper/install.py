@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import sys
 
 # Messages in English, in German where the environment asks for German messages.
@@ -80,28 +79,10 @@ state = Path.home() / ".local/state/unibird"
 installed = str(root / "unibird.py").encode()
 
 
-def helpers():
-    found = []
-    for proc in Path("/proc").iterdir():
-        try:
-            args = (proc / "cmdline").read_bytes().split(b"\0")
-            script = next((arg for arg in args[1:] if not arg.startswith(b"-")), None)
-            if (proc.name.isdigit() and int(proc.name) != os.getpid() and script == installed
-                    and Path(os.fsdecode(args[0])).name.startswith("python")):
-                found.append(int(proc.name))
-        except OSError:
-            continue
-    return found
-
-
-running = bool(helpers())
+running = bool(helper.installed_helpers(installed))
 # The lock exists once any helper ran here; a fresh state directory stays empty.
 lock = helper.shutdown(state) if (state / "supervisor.lock").exists() else None
-for pid in helpers():
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
+helper.end_installed(installed)
 if lock:
     lock.close()
 if running:

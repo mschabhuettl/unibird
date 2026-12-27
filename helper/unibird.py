@@ -770,6 +770,34 @@ def shutdown(directory):
     return lock
 
 
+def runs_file(pid, installed):
+    """Whether the process runs the file installed with a Python interpreter; an editor or pager
+    that has the file open does not count."""
+    args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    script = next((arg for arg in args[1:] if not arg.startswith(b"-")), None)
+    return pid != os.getpid() and script == installed and Path(os.fsdecode(args[0])).name.startswith("python")
+
+
+def installed_helpers(installed):
+    found = []
+    for proc in Path("/proc").iterdir():
+        try:
+            if proc.name.isdigit() and runs_file(int(proc.name), installed):
+                found.append(int(proc.name))
+        except OSError:
+            continue
+    return found
+
+
+def end_installed(installed):
+    """Asks every process still running the installed file to end."""
+    for pid in installed_helpers(installed):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
 def request(message):
     # A supervisor that is just exiting may take a connection and close it unanswered; the
     # next attempt reaches a new one.
