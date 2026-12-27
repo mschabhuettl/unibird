@@ -770,7 +770,15 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       },
       async checkMail(interactive) {
         // Not while the "No proxy for" list sends the fetch direct.
-        if (activePort && mapping?.enabled && validateMapping() && !bypassEntry()) {
+        const skipped = !activePort ? "no route" : !mapping?.enabled ? "not enabled" : !validateMapping() ? "mapping invalid" : bypassEntry() ? "No proxy for" : null;
+        if (interactive) {
+          // The fetch right after connecting, with what can hold Thunderbird back from it, as it was before.
+          let server = null;
+          try { server = MailServices.accounts.getAccount(mapping?.accountId)?.incomingServer ?? null; } catch (_) { /* Logged as unknown. */ }
+          Services.console.logStringMessage(`UniBird: fetch after connecting ${skipped ? `skipped (${skipped})` : "started"}; ` +
+            `offline ${Services.io.offline}, server busy ${server?.serverBusy}, biff running ${server?.performingBiff}`);
+        }
+        if (!skipped) {
           // Interactive with a mail window, so a missing password is asked for: its msgWindow up to 140 ESR, a flag in 162.
           // Only the fetch right after connecting is: a cancelled prompt does not come back with every periodic fetch.
           const window = interactive ? Services.wm.getMostRecentWindow("mail:3pane") : null;

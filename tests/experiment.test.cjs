@@ -136,6 +136,31 @@ test("the fetch after connecting is interactive, so Thunderbird asks for a missi
   assert.equal(biffs[2], false);
   assert.equal(biffs[3], true);
 });
+test("the fetch after connecting is logged with what can hold it back, also when it is skipped", async () => {
+  const f = fixture();
+  let biffing = false;
+  f.incoming.performBiff = () => { biffing = true; };
+  Object.defineProperty(f.incoming, "performingBiff", { get: () => biffing });
+  f.incoming.serverBusy = false;
+  f.services.io.offline = false;
+  await f.api.choose("account1", true);
+  await f.api.checkMail(true);
+  assert.match(f.messages.at(-1), /^UniBird: fetch after connecting skipped \(no route\); offline false, server busy false, biff running false$/);
+  const connected = f.api.setPort(1080);
+  f.pendingProbes.shift()();
+  assert.equal(await connected, true);
+  f.services.io.offline = true;
+  await f.api.checkMail(true);
+  // The flags as they were before the fetch was started.
+  assert.match(f.messages.at(-1), /^UniBird: fetch after connecting started; offline true, server busy false, biff running false$/);
+  f.prefs.set("network.proxy.no_proxies_on", "mail.test");
+  await f.api.checkMail(true);
+  assert.match(f.messages.at(-1), /^UniBird: fetch after connecting skipped \(No proxy for\); offline true, server busy false, biff running true$/);
+  // The periodic fetch writes nothing.
+  const count = f.messages.length;
+  await f.api.checkMail(false);
+  assert.equal(f.messages.length, count);
+});
 test("startup guard is persisted and restored on disabling", async () => {
   const f = fixture();
   f.prefs.set("mail.server.server1.login_at_startup", true);

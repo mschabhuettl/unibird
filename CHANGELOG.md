@@ -2,6 +2,8 @@
 
 ## 0.1.5
 
+- The mail fetch right after connecting writes a line to Thunderbird's error console: whether it was started or why not, and whether Thunderbird was offline, its server busy or a mail check still running. A connection after which no mail arrives can then be explained.
+
 ## 0.1.4
 
 - `install.py` also names the packages for Debian and Ubuntu, and says that UniBird finds missing programs once they are installed. The UniBird window in the state "Helper missing" says that the state also means missing programs and how to find out which.
