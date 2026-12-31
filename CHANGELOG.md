@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.1.6
+
 ## 0.1.5
 
 - Thunderbird as a Snap, as Ubuntu installs it, or as a Flatpak cannot start the helper. The UniBird window now says so in the state "Helper missing" in place of pointing to the helper, and `install.py` says so when it finds such a Thunderbird.
