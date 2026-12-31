@@ -1590,7 +1590,8 @@ class RelayTests(unittest.TestCase):
         threads, descriptors = threading.active_count(), len(os.listdir("/proc/self/fd"))
         results = [None] * 40
         def one(index):
-            results[index] = through(path, bytes([index]) * 100000)
+            # Each connection's checks scan /proc; 40 at once on a loaded machine took 7 s together.
+            results[index] = through(path, bytes([index]) * 100000, timeout=60)
         workers = [threading.Thread(target=one, args=(index,)) for index in range(40)]
         for worker in workers:
             worker.start()
