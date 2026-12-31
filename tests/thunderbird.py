@@ -167,6 +167,7 @@ class Suite:
         schema = json.loads(entries["experiment/schema.json"])
         functions = schema[0]["functions"]
         functions += [{"name": "testLog", "type": "function", "async": True, "parameters": [{"name": "value", "type": "string"}]},
+                      {"name": "testConsole", "type": "function", "async": True, "parameters": [{"name": "start", "type": "string"}]},
                       {"name": "testBiff", "type": "function", "async": True, "parameters": []},
                       {"name": "testSetPref", "type": "function", "async": True, "parameters": [{"name": "name", "type": "string"}, {"name": "value", "type": "string"}]},
                       {"name": "testAddLogin", "type": "function", "async": True, "parameters": [{"name": "password", "type": "string"}]},
@@ -549,8 +550,12 @@ class Suite:
         assert not [e for e in events if e["kind"] == "imap_login"], f"{label}: a login arrived although the prompt was cancelled"
         assert prompts and prompts[0]["type"] == "promptPassword" and prompts[0]["at"] > checked, \
             f"{label}: NO PASSWORD PROMPT after checkMail; window {window}; {len(fetched)} connections after it; dialogs {prompts}"
+        console = next((r["console"] for r in records if "console" in r), None)
+        assert console and len(console) == 1 and console[0].startswith("UniBird: fetch after connecting started; offline false"), \
+            f"{label}: the error console does not name the started fetch: {console}"
         print(f"PASS {label}: no stored password; after checkMail through the tunnel Thunderbird asked for the password "
-              f"{prompts[0]['at'] - checked:.1f} s later ({prompts[0]['type']}: {prompts[0]['text']!r}); cancelled, no login sent", flush=True)
+              f"{prompts[0]['at'] - checked:.1f} s later ({prompts[0]['type']}: {prompts[0]['text']!r}); cancelled, no login sent; "
+              f"error console: {console[0]!r}", flush=True)
 
     # ----- outgoing server added to the confirmed account while connected ---------------
     def addserver(self, binary, version):

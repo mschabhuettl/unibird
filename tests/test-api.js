@@ -3,6 +3,9 @@
 async testLog(value) {
   dump("UNIBIRD_TEST " + value + "\n");
 },
+async testConsole(start) {
+  return Services.console.getMessageArray().map(message => message.message).filter(text => text.startsWith(start));
+},
 async testBiff() {
   for (const server of MailServices.accounts.allServers) {
     if (server.type === "imap") server.performBiff(null);

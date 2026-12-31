@@ -20,6 +20,7 @@ async function send(identityId) {
     log({ checkMail: Date.now() / 1000 });
     await browser.unibird.checkMail(true);
     await pause(15000);
+    log({ console: await browser.unibird.testConsole("UniBird: fetch after connecting") });
     log({ promptDone: true });
     return;
   }
