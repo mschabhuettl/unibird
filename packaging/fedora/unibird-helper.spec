@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-%global sha256 2d3d491f26b01d722c94bffc92b5775de510cd6697e51305438353adf2600a52
+%global sha256 efb21740ad685d57af0c5fa2572876e3bde802a1dee2a1356fc22803c9ddac22
 
 Name:           unibird-helper
-Version:        0.1.4
+Version:        0.1.5
 Release:        1%{?dist}
 Summary:        Native messaging helper of the UniBird Thunderbird add-on
 License:        MPL-2.0
