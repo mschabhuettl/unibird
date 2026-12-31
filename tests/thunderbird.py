@@ -635,13 +635,16 @@ class Suite:
         uni, _ = self.common(output, events, label)
         records = self.records(output)
         assert {"afterConnect": "helper_missing", "error": None} in records, records
+        where = json.loads((ROOT / "addon/_locales/en/messages.json").read_text())["helper_where"]["message"]
+        window = next((r["window"] for r in records if "window" in r), None)
+        assert window == {"hidden": False, "text": where, "connect": True}, f"{label}: the UniBird window does not show the hint: {window}"
         assert not uni, f"{label}: mapped mail arrived without helper: {uni}"
         assert self.times(output, "UNIBIRD_FILTER"), f"{label}: the filter never saw the mapped host"
         assert any(r.get("uni", "").startswith("cancelled") for r in records), records
         assert {"blockedWindows": 1} in records, f"{label}: the send was not stopped by UniBird's notice"
         assert not self.message(events, UNI, "127.0.0.1") and not self.message(events, UNI, "127.0.0.9")
         assert {"other": "sent"} in records and self.message(events, OTHER, "127.0.0.1"), records
-        print(f"PASS {label}: state Helfer fehlt, mapped mail blocked and its send cancelled, other account sends", flush=True)
+        print(f"PASS {label}: state Helfer fehlt, the window shows the hint with install.py and Connect disabled, mapped mail blocked and its send cancelled, other account sends", flush=True)
 
     # ----- helper installed after Thunderbird first ran in a fresh home ------------------
     def freshhome(self, binary, version):

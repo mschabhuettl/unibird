@@ -20,6 +20,13 @@ async function send(identityId) {
   connect();
   await pause(3000);
   log({ afterConnect: state.key, error: state.error });
+  // The UniBird window as the user opens it: its hint names the helper, the programs and install.py.
+  const tab = await browser.tabs.create({ url: "popup.html" });
+  await pause(1500);
+  const view = browser.extension.getViews({ type: "tab" }).find(item => item.location.pathname.endsWith("/popup.html"));
+  log({ window: view && { hidden: view.document.getElementById("helperHint").hidden, text: view.document.getElementById("helperWhere").textContent,
+    connect: view.document.querySelector('[data-action="connect"]').disabled } });
+  await browser.tabs.remove(tab.id);
   await browser.unibird.testBiff();
   log({ uni: await send("id1") });
   await pause(1000);
