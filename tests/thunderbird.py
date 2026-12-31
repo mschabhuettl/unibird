@@ -697,6 +697,34 @@ class Suite:
         print(f"PASS {label}: as a Flatpak the window says that Thunderbird cannot start the helper", flush=True)
 
     # ----- helper installed after Thunderbird first ran in a fresh home ------------------
+    def profiles(self, binary, version):
+        """Two profiles of the same user at once: the second neither uses, nor ends, the first one's tunnel."""
+        label = f"{version}-profiles"
+        folder, profile = self.profile(label)
+        twofa = {"base": f"https://{UNI}:{self.config['twofa']}", "token": self.config["secrets"]["twofa"], "id": 7}
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "auto", {"twofa": twofa, "expect": "profiles", "source": "twofa"})
+        env = self.home(folder)
+        (self.work / "gateway-mode.json").write_text(json.dumps({"run": label}))
+        Path(self.config["end_session"]).unlink(missing_ok=True)
+        other_folder, other = self.profile(f"{label}-other")
+        self.package(other / f"extensions/{ADDON_ID}.xpi", "nohelper", {"otherProfile": True})
+        seen = []
+        run_other = lambda: seen.append(self.launch(binary, other, other_folder / "thunderbird.log", env, 45, done=['"otherComplete":true']))
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 240, done=['"autoComplete":true'],
+                             triggers=[('"autoConnected":true', run_other)])
+        subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True)
+        assert seen and 'UNIBIRD_TEST {"error":' not in seen[0] and 'UNIBIRD_TEST {"error":' not in output, f"{label}: driver error"
+        first = {key: value for r in self.records(output) for key, value in r.items()}
+        result = next(r["other"] for r in self.records(seen[0]) if "other" in r)
+        assert first.get("autoConnected") and first.get("stillConnected") == "connected", f"{label}: the first profile lost its tunnel: {first}"
+        assert result["seen"] == result["afterConnect"] == result["afterDisconnect"] == "in_use", f"{label}: second profile: {result}"
+        assert result["uni"].startswith("cancelled"), f"{label}: the second profile sent university mail: {result}"
+        routes = {route for _, route in self.routes(seen[0])}
+        assert routes == {"0"}, f"{label}: the second profile did not block every university connection: {routes}"
+        self.through_socket(output, env, label)
+        print(f"PASS {label}: while the first profile was connected the second showed {result['seen']!r} before and after Connect "
+              f"and Disconnect, sent no university mail ({result['uni'][:40]!r}), routed none; the first stayed connected", flush=True)
+
     def noaccount(self, binary, version):
         label = f"{version}-noaccount"
         folder, profile = self.profile(label)
@@ -1345,7 +1373,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "nohelper-flatpak", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "noaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
+         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "noaccount", "profiles", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):
@@ -1511,6 +1539,8 @@ def main():
                     suite.keys(binary, version)
                 elif mode == "becomes":
                     suite.becomes(binary, version)
+                elif mode == "profiles":
+                    suite.profiles(binary, version)
                 elif mode == "noaccount":
                     suite.noaccount(binary, version)
                 elif mode == "freshhome":

@@ -44,6 +44,17 @@ async function loginWindowOpen() {
     await browser.storage.local.set({ autoLogin: true, twofa: { base: FIXTURE.twofa.base, id: FIXTURE.twofa.id } });
   }
   connect();
+  if (FIXTURE.expect === "profiles") {
+    await waitFor(() => state.key === "connected", "automatic sign-in", 90);
+    log({ autoConnected: true });
+    // The test runner now runs a second profile of the same user beside this one, for at most 45 s.
+    await pause(50000);
+    await refresh();
+    log({ stillConnected: state.key });
+    await handleMessage({ action: "disconnect" });
+    log({ autoComplete: true });
+    return;
+  }
   if (FIXTURE.expect === "quit" || FIXTURE.expect === "restart") {
     await waitFor(() => state.key === "connected", "automatic sign-in", 90);
     if (FIXTURE.expect === "restart") {

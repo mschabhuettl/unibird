@@ -25,6 +25,20 @@ async function send(identityId) {
   }
   await handleMessage({ action: "choose", accountId: "account1", enabled: true });
   log({ state: state.key });
+  // A second profile of the same user while the first one's tunnel runs.
+  if (FIXTURE.otherProfile) {
+    await refresh();
+    const seen = state.key;
+    await connect();
+    const afterConnect = state.key;
+    await handleMessage({ action: "disconnect" });
+    await refresh();
+    await browser.unibird.testBiff();
+    log({ other: { seen, afterConnect, afterDisconnect: state.key, uni: await send("id1") } });
+    await pause(2000);
+    log({ otherComplete: true });
+    return;
+  }
   // A fresh home: only the helper's state is wanted, from a complete check after choosing.
   if (FIXTURE.stateOnly) {
     await pause(2000);
