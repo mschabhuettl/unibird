@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ class BuildTests(unittest.TestCase):
         def build():
             subprocess.run([sys.executable, ROOT / "scripts/build.py"], cwd=ROOT, check=True, capture_output=True)
             return {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-                    for path in (ROOT / "dist").iterdir() if path.suffix in (".xpi", ".gz")}
+                    for path in (ROOT / "dist").iterdir() if path.suffix in (".xpi", ".gz", ".deb")}
         self.assertEqual(build(), build())
         version = json.loads((ROOT / "addon/manifest.json").read_text())["version"]
         with zipfile.ZipFile(ROOT / f"dist/unibird-{version}.xpi") as archive:
@@ -38,6 +39,36 @@ class BuildTests(unittest.TestCase):
         with tarfile.open(ROOT / f"dist/unibird-helper-{version}.tar.gz") as archive:
             self.assertEqual({Path(name).name for name in archive.getnames()},
                              {"unibird.py", "install.py", "uninstall.py", "README.md", "README.de.md", "LICENSE"})
+
+    def test_the_debian_package_installs_the_helper_for_all_users(self):
+        subprocess.run([sys.executable, ROOT / "scripts/build.py"], cwd=ROOT, check=True, capture_output=True)
+        manifest = json.loads((ROOT / "addon/manifest.json").read_text())
+        version = manifest["version"]
+        data = (ROOT / f"dist/unibird-helper_{version}_all.deb").read_bytes()
+        self.assertTrue(data.startswith(b"!<arch>\n"))
+        members, offset = {}, 8
+        while offset < len(data):
+            header = data[offset:offset + 60]
+            size = int(header[48:58])
+            members[header[:16].decode().strip()] = data[offset + 60:offset + 60 + size]
+            offset += 60 + size + size % 2
+        self.assertEqual(list(members), ["debian-binary", "control.tar.gz", "data.tar.gz"])
+        self.assertEqual(members["debian-binary"], b"2.0\n")
+        with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"])) as control:
+            text = control.extractfile("./control").read().decode()
+        fields = dict(line.split(": ", 1) for line in text.splitlines() if not line.startswith(" "))
+        self.assertEqual((fields["Package"], fields["Version"], fields["Architecture"]), ("unibird-helper", version, "all"))
+        self.assertEqual(fields["Depends"], "python3 (>= 3.9), openconnect, ocproxy")
+        with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as files:
+            entries = {member.name: member for member in files.getmembers()}
+            self.assertTrue(all(member.uid == 0 and member.gid == 0 for member in entries.values()))
+            self.assertEqual(entries["./usr/lib/unibird/unibird.py"].mode, 0o755)
+            self.assertEqual(files.extractfile("./usr/lib/unibird/unibird.py").read(), (ROOT / "helper/unibird.py").read_bytes())
+            host = json.loads(files.extractfile("./usr/lib/mozilla/native-messaging-hosts/at.unibird.vpn.json").read())
+            self.assertEqual((host["name"], host["path"], host["type"]), ("at.unibird.vpn", "/usr/lib/unibird/unibird.py", "stdio"))
+            self.assertEqual(host["allowed_extensions"], [manifest["browser_specific_settings"]["gecko"]["id"]])
+            self.assertIn("./usr/share/doc/unibird-helper/copyright", entries)
+        self.assertIn(f"  unibird-helper_{version}_all.deb\n", (ROOT / "dist/SHA256SUMS").read_text())
 
     def test_update_manifest_and_packaging_follow_the_built_packages(self):
         sys.path.insert(0, str(ROOT / "scripts"))

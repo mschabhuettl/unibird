@@ -8,7 +8,7 @@ UniBird wird über seine GitHub-Releases verteilt. Thunderbird findet Updates ü
 
 1. Die Version in `addon/manifest.json`, `package.json` und `package-lock.json` erhöhen, die Version in `CHANGELOG.md` eintragen. `updates.json` und `packaging/` nennen weiter die veröffentlichte Version.
 2. `nice -n 19 npm run check` und der Integrationslauf (siehe README).
-3. Den Commit als `v<Version>` taggen. Aus einem frischen Klon bauen (`npm run build`) und das Release „UniBird <Version>“ mit `unibird-<Version>.xpi`, `unibird-helper-<Version>.tar.gz` und `SHA256SUMS` anlegen. Die hochgeladenen Dateien herunterladen und mit `sha256sum -c SHA256SUMS` prüfen.
+3. Den Commit als `v<Version>` taggen. Aus einem frischen Klon bauen (`npm run build`) und das Release „UniBird <Version>“ mit `unibird-<Version>.xpi`, `unibird-helper-<Version>.tar.gz`, `unibird-helper_<Version>_all.deb` und `SHA256SUMS` anlegen. Die hochgeladenen Dateien herunterladen und mit `sha256sum -c SHA256SUMS` prüfen.
 4. Erst dann: `python3 scripts/build.py --release` auf demselben Commit, in einem sauberen Arbeitsbaum; es verweigert, wenn `HEAD` nicht der Tag `v<Version>` ist. Es schreibt `updates.json` (Version, Download-Adresse im Release, `sha256` der xpi, die Thunderbird-Versionen aus dem Manifest) und die Summe des Helferarchivs in `packaging/arch/PKGBUILD` und `packaging/fedora/unibird-helper.spec`. Die Summen mit `SHA256SUMS` des Releases vergleichen, diese drei Dateien committen und `main` pushen. Ab jetzt bietet Thunderbird das Update an.
 5. Gleich danach die Version für das nächste Release erhöhen (Schritt 1): Bis dahin lässt jede Änderung am Add-on oder an der README, die im Helferarchiv liegt, den Build scheitern, weil die in Schritt 4 geschriebenen Dateien die veröffentlichten Pakete nennen.
 
@@ -25,4 +25,6 @@ In dieser Reihenfolge nennt `updates.json` nie eine Datei, die noch nicht herunt
 - AUR: `PKGBUILD` in das AUR-Repository des Pakets kopieren, `makepkg --printsrcinfo > .SRCINFO` ausführen, mit `makepkg` und `namcap` prüfen, beides committen und pushen.
 - Copr: mit `rpmbuild -bs` aus der Spec und dem Helferarchiv in `SOURCES` ein Quellpaket bauen, dann im Copr-Projekt bauen. Die Spec prüft die Summe des Archivs in `%prep`.
 
-Beide wurden in Containern gebaut und geprüft (Arch Linux mit `makepkg` und `namcap`, Fedora mit `rpmbuild` und `dnf install`); mit einem laufenden Thunderbird ist keines getestet.
+`npm run build` baut daneben `unibird-helper_<Version>_all.deb` für Debian und Ubuntu mit denselben Pfaden; es kommt als Datei auf die Release-Seite, ein eigenes Paketlager gibt es nicht. In Containern installiert und geprüft (Debian stable, Ubuntu 24.04: `apt install`, Antwort des Helfers, Entfernen); mit einem laufenden Thunderbird nicht getestet.
+
+AUR und Copr wurden in Containern gebaut und geprüft (Arch Linux mit `makepkg` und `namcap`, Fedora mit `rpmbuild` und `dnf install`); mit einem laufenden Thunderbird ist keines getestet.
