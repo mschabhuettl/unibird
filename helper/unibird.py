@@ -390,6 +390,11 @@ def end_with_parent():
     libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
 
 
+def boot_id():
+    """Names this boot of the system."""
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
 def process_stat(pid):
     """Session id and start time of a process, or None if it does not run."""
     try:
@@ -513,7 +518,7 @@ class Tunnel:
         self.owner = owner
         self.started = process_stat(child.pid)[1]
         if self.record is not None:
-            self.record.write_text(f"{child.pid} {self.started}")
+            self.record.write_text(f"{child.pid} {self.started} {boot_id()}")
         # The proxy binds its port after openconnect has set up the tunnel.
         self.listen_grace = time.monotonic() + GRACE
         threading.Thread(target=self.consume_output, args=(child,), daemon=True).start()
@@ -536,7 +541,7 @@ class Tunnel:
             self.child = None
             self.owner = None
             # Only the own record: a newer supervisor may have written its tunnel there.
-            if self.record is not None and self.record.exists() and self.record.read_text() == f"{child.pid} {self.started}":
+            if self.record is not None and self.record.exists() and self.record.read_text() == f"{child.pid} {self.started} {boot_id()}":
                 self.record.unlink()
         self.port = self.expires = None
         return {"running": False, "starting": False, "port": None, "path": None, "expires": None, "missing": []}
@@ -549,13 +554,17 @@ class Tunnel:
         except OSError:
             return
         try:
-            leader, started = map(int, text.split())
+            leader, started, *boot = text.split()
+            leader, started = int(leader), int(started)
         except ValueError:
             leader = None
-        if leader is not None:
+        if leader is not None and boot in ([], [boot_id()]):
             stat = process_stat(leader)
-            # A live leader must be the same process; a reused PID is someone else's.
-            if stat is None or stat == (leader, started):
+            # A live leader must be the same process; a reused PID is someone else's. A leader gone
+            # counts only in the boot that wrote the record: after a reboot ids and start times count
+            # afresh, and its id may lead another session. A record without the boot, written before
+            # 0.1.5, only with its leader alive.
+            if stat == (leader, started) or (stat is None and boot):
                 end_session(leader, started)
         # Only the examined record: a new supervisor may have recorded its tunnel meanwhile.
         try:

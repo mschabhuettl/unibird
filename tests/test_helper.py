@@ -1486,6 +1486,41 @@ class OrphanTests(unittest.TestCase):
                     stranger.kill()
                     stranger.wait()
 
+    def test_a_record_from_before_a_reboot_signals_no_session_that_got_its_id_again(self):
+        # After a reboot process ids and start times count afresh: the recorded leader's id may now
+        # name another session, whose leader went away as a daemon's does, its member still running.
+        launched = subprocess.run(["setsid", "-f", "sh", "-c", 'sleep 120 >/dev/null 2>&1 & echo "$$ $!"'],
+                                  capture_output=True, text=True, check=True)
+        leader, member = map(int, launched.stdout.split())
+        try:
+            for attempt in range(100):
+                if host.process_stat(leader) is None:
+                    break
+                time.sleep(.05)
+            self.assertEqual(host.process_stat(member)[0], leader)
+            started = host.process_stat(member)[1]
+            with tempfile.TemporaryDirectory() as directory:
+                record = Path(directory) / "tunnel"
+                for text in (f"{leader} {started}", f"{leader} {started} {uuid.uuid4()}"):
+                    record.write_text(text)
+                    host.Tunnel(record).reap()
+                    time.sleep(.2)
+                    self.assertIsNotNone(host.process_stat(member), f"a record {text!r} of another boot ended a foreign session")
+                    self.assertFalse(record.exists())
+                # Written in this boot, the same record ends what is left of the session.
+                record.write_text(f"{leader} {started} {host.boot_id()}")
+                host.Tunnel(record).reap()
+                for attempt in range(100):
+                    if host.process_stat(member) is None:
+                        break
+                    time.sleep(.05)
+                self.assertIsNone(host.process_stat(member), "a record of this boot left the session running")
+        finally:
+            try:
+                os.kill(member, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
 
 def echo_openconnect(directory, bind="127.0.0.1"):
     """openconnect stand-in whose proxy echoes every connection on its -D port and passes on the

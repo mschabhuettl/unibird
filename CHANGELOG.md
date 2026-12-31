@@ -2,6 +2,7 @@
 
 ## 0.1.5
 
+- A tunnel left behind by a helper that ended hard, for example at a power cut, is ended at the next start only if the system has not been restarted since. After a restart process numbers count afresh, and the helper could end processes of yours that only had the same number.
 - The mail fetch right after connecting writes a line to Thunderbird's error console: whether it was started or why not, and whether Thunderbird was offline, its server busy or a mail check still running. A connection after which no mail arrives can then be explained.
 
 ## 0.1.4
