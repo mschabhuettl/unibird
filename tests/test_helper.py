@@ -106,7 +106,9 @@ class ProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, HOME=home, LANG="C.UTF-8")
             installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True, text=True).stdout
-            self.assertNotIn("Snap", installed)
+            # A Thunderbird installed as a Snap or Flatpak for the whole system is found as well.
+            if not any(Path(path).exists() for path in ("/snap/bin/thunderbird", "/var/lib/flatpak/app/org.mozilla.Thunderbird")):
+                self.assertNotIn("Snap", installed)
             (Path(home) / ".local/share/flatpak/app/org.mozilla.Thunderbird").mkdir(parents=True)
             installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True, text=True).stdout
             self.assertIn("Thunderbird as a Snap or Flatpak cannot start the helper", installed)
