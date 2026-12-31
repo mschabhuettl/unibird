@@ -229,3 +229,17 @@ class PublicationTests(unittest.TestCase):
         with tarfile.open(ROOT / f"dist/unibird-helper-{version}.tar.gz") as archive:
             for member in archive.getmembers():
                 self.check(member.name, archive.extractfile(member).read(), "helper archive")
+
+
+class VersionWatchTests(unittest.TestCase):
+    def test_a_thunderbird_outside_the_declared_range_is_named(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import thunderbird_versions
+        gecko = {"strict_min_version": "140.0", "strict_max_version": "163.*"}
+        details = {"LATEST_THUNDERBIRD_VERSION": "163.0", "LATEST_THUNDERBIRD_DEVEL_VERSION": "164.0b1",
+                   "THUNDERBIRD_ESR": "153.9.0esr", "THUNDERBIRD_ESR_NEXT": "", "LATEST_THUNDERBIRD_NIGHTLY_VERSION": "165.0a1"}
+        self.assertEqual(thunderbird_versions.outside(details, gecko), {"beta": "164.0b1"})
+        details["THUNDERBIRD_ESR"] = "128.20.0esr"
+        details["LATEST_THUNDERBIRD_DEVEL_VERSION"] = "163.0b6"
+        self.assertEqual(thunderbird_versions.outside(details, gecko), {"ESR": "128.20.0esr"})
+

@@ -12,6 +12,8 @@ UniBird is distributed through its GitHub releases. Thunderbird finds updates th
 4. Only then: `python3 scripts/build.py --release` on the same commit, in a clean working tree; it refuses unless `HEAD` is the tag `v<version>`. It writes `updates.json` (version, download address in the release, `sha256` of the xpi, the Thunderbird versions from the manifest) and the helper archive's sum into `packaging/arch/PKGBUILD` and `packaging/fedora/unibird-helper.spec`. Compare the sums with the release's `SHA256SUMS`, commit these three files and push `main`. From now on, Thunderbird offers the update.
 5. At once after that, raise the version for the next release (step 1): until then, every change to the add-on or to the README, which is in the helper archive, fails the build, because the files written in step 4 name the published packages.
 
+`python3 scripts/thunderbird_versions.py` names Thunderbird's current release, beta and ESR and exits 1 if one of them is outside `strict_min_version` to `strict_max_version`. Then run the integration tests on that version before the next release, and raise `strict_max_version` only as far as they passed.
+
 `updates.json` is written only by `--release`, never by hand: an entry for an older version is not checked by the build, and Thunderbird takes a higher `strict_max_version` from it even for a package that declares a lower one.
 
 In this order, `updates.json` never names a file that is not downloadable yet. Every build checks the three files: an entry for the version being built must name the sums of the packages just built, the packaging may name a placeholder for it until the release; a newer version than the one being built fails the build.
