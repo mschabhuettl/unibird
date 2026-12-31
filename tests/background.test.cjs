@@ -26,7 +26,7 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
     accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
     unibird: { onBypassChanged: event("bypass"), inspect: async () => (hooks.inspected?.(), { mapping: "mapping" in hooks ? hooks.mapping : { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
       candidates: async () => accountList.filter(item => item.identities.some(identity => identity.email.endsWith("@edu.uni-graz.at"))),
-      setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; } },
+      setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; }, sandbox: async () => hooks.sandbox ?? "" },
     windows: { create: async () => { counters.dialogs++; }, remove: async () => {} },
     notifications: { create: async () => { counters.notices++; if (noticeFailure) throw new Error("desktop_unavailable"); } },
     compose: { onBeforeSend: event("send") },
@@ -94,6 +94,14 @@ test("connected requires probe, session loss notifies once and never signs in au
   assert.equal(f.counters.notices, 1);
   assert.equal(f.counters.starts, 0);
   assert.equal(f.counters.ports.at(-1), 0);
+});
+test("the view names a Thunderbird that runs as a Snap or Flatpak", async () => {
+  const f = fixture({ noHelper: true, hooks: { sandbox: "Flatpak" } });
+  await tick();
+  const view = await f.listeners.message({ action: "view" });
+  assert.equal(view.sandbox, "Flatpak");
+  f.hooks.sandbox = "";
+  assert.equal((await f.listeners.message({ action: "view" })).sandbox, "");
 });
 test("repeated connect clicks share one sign-in; disconnect cancels it", async () => {
   const f = fixture();

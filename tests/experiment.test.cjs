@@ -161,6 +161,17 @@ test("the fetch after connecting is logged with what can hold it back, also when
   await f.api.checkMail(false);
   assert.equal(f.messages.length, count);
 });
+test("a Thunderbird in a Snap or Flatpak is named by the environment those set", async () => {
+  const f = fixture();
+  const variables = new Map();
+  f.services.env = { get: name => variables.get(name) ?? "", exists: name => variables.has(name) };
+  assert.equal(await f.api.sandbox(), "");
+  variables.set("FLATPAK_ID", "org.mozilla.Thunderbird");
+  assert.equal(await f.api.sandbox(), "Flatpak");
+  variables.clear();
+  variables.set("SNAP", "/snap/thunderbird/123");
+  assert.equal(await f.api.sandbox(), "Snap");
+});
 test("startup guard is persisted and restored on disabling", async () => {
   const f = fixture();
   f.prefs.set("mail.server.server1.login_at_startup", true);

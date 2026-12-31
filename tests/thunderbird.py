@@ -677,6 +677,20 @@ class Suite:
         assert {"afterConnect": "helper_missing", "error": None} in self.records(output), f"{label}: not in the state Helper missing"
         print(f"WROTE {target.relative_to(ROOT)} with {version}", flush=True)
 
+    def flatpak(self, binary, version):
+        # The variable a Flatpak sets: the window names the sandbox in place of the helper's whereabouts.
+        label = f"{version}-nohelper-flatpak"
+        folder, profile = self.profile(label)
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "nohelper", {"windowOnly": True})
+        env = {**self.home(folder, helper=False), "FLATPAK_ID": "org.mozilla.Thunderbird"}
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 40, done=['"nohelperComplete":true'])
+        records = self.records(output)
+        assert {"afterConnect": "helper_missing", "error": None} in records, records
+        text = json.loads((ROOT / "addon/_locales/en/messages.json").read_text())["helper_sandbox"]["message"].replace("$KIND$", "Flatpak")
+        window = next((r["window"] for r in records if "window" in r), None)
+        assert window == {"hidden": False, "text": text, "connect": True}, f"{label}: the window does not name the Flatpak: {window}"
+        print(f"PASS {label}: as a Flatpak the window says that Thunderbird cannot start the helper", flush=True)
+
     # ----- helper installed after Thunderbird first ran in a fresh home ------------------
     def freshhome(self, binary, version):
         label = f"{version}-freshhome"
@@ -1310,7 +1324,7 @@ def certificates(work):
     return ca, cert, key
 
 
-MODES = ["up", "down", "exception", "nohelper", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
+MODES = ["up", "down", "exception", "nohelper", "nohelper-flatpak", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
          "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
@@ -1422,6 +1436,8 @@ def main():
                     suite.transport(binary, version, mode, seconds=240 if mode == "failover" else 150 if mode == "drop" else 20)
                 elif mode == "nohelper":
                     suite.nohelper(binary, version)
+                elif mode == "nohelper-flatpak":
+                    suite.flatpak(binary, version)
                 elif mode == "product":
                     suite.product(binary, version)
                 elif mode == "auto":

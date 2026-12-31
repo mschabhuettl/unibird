@@ -102,3 +102,11 @@ if missing:
     print("Debian, Ubuntu: sudo apt install openconnect ocproxy")
     print(say("Until then UniBird shows \"Helper missing\"; once they are installed, it finds them within about a minute, without installing the helper again.",
               "Bis dahin zeigt UniBird „Helfer fehlt“; sind sie installiert, findet es sie nach etwa einer Minute, ohne den Helfer neu zu installieren."))
+# Ubuntu installs Thunderbird as a Snap; such a Thunderbird never reaches the helper.
+sandboxed = (Path("/snap/bin/thunderbird"), Path("/var/lib/flatpak/app/org.mozilla.Thunderbird"),
+             Path.home() / ".local/share/flatpak/app/org.mozilla.Thunderbird")
+if any(path.exists() for path in sandboxed):
+    print(say("Thunderbird as a Snap or Flatpak cannot start the helper: with that Thunderbird UniBird keeps showing \"Helper missing\". "
+              "Use Thunderbird from thunderbird.net or a package of your distribution that is not a Snap or Flatpak.",
+              "Thunderbird als Snap oder Flatpak kann den Helfer nicht starten: Mit diesem Thunderbird zeigt UniBird weiter „Helfer fehlt“. "
+              "Verwende Thunderbird von thunderbird.net oder ein Paket deiner Distribution, das kein Snap oder Flatpak ist."))

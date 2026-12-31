@@ -102,6 +102,15 @@ class ProtocolTests(unittest.TestCase):
                 self.assertIn("Debian, Ubuntu: sudo apt install openconnect ocproxy", installed)
                 self.assertIn(expected[2], removed)
 
+    def test_the_installer_says_that_thunderbird_as_a_snap_or_flatpak_cannot_start_the_helper(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, LANG="C.UTF-8")
+            installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True, text=True).stdout
+            self.assertNotIn("Snap", installed)
+            (Path(home) / ".local/share/flatpak/app/org.mozilla.Thunderbird").mkdir(parents=True)
+            installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True, text=True).stdout
+            self.assertIn("Thunderbird as a Snap or Flatpak cannot start the helper", installed)
+
     def test_install_manifest(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, HOME=home, LANG="C.UTF-8")

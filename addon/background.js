@@ -547,7 +547,7 @@ async function handleMessage(message) {
     case "view": {
       const chosen = await account();
       return { ...state, bypass, running: ownTunnel, outdated, refused, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
-        candidates: await browser.unibird.candidates() };
+        candidates: await browser.unibird.candidates(), sandbox: await browser.unibird.sandbox() };
     }
     case "refresh": return refresh();
     case "connect": autoRenewals = 0; connect(); return {};

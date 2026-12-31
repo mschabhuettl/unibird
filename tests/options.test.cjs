@@ -445,6 +445,21 @@ test("the popup says where the helper comes from when it is missing", async () =
   await vm.runInContext("render()", context);
   assert.equal(ids.helperHint.hidden, true);
 });
+test("the popup says that Thunderbird as a Snap or Flatpak cannot start the helper", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));
+  let view = { key: "helper_missing", sandbox: "Snap", candidates: [] };
+  const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  assert.deepEqual([ids.helperHint.hidden, ids.helperWhere.textContent], [false, "helper_sandbox:Snap"]);
+  // A helper that answers, if older, is told to be updated, wherever Thunderbird runs.
+  view = { key: "connected", sandbox: "Snap", outdated: true, candidates: [] };
+  await vm.runInContext("render()", context);
+  assert.equal(ids.helperWhere.textContent, "helper_outdated");
+});
 test("the popup names many connections the helper refused, as another program may be at work", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
   const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));

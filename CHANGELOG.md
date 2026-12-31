@@ -2,6 +2,7 @@
 
 ## 0.1.5
 
+- Thunderbird as a Snap, as Ubuntu installs it, or as a Flatpak cannot start the helper. The UniBird window now says so in the state "Helper missing" in place of pointing to the helper, and `install.py` says so when it finds such a Thunderbird.
 - A package for Debian and Ubuntu, `unibird-helper_<version>_all.deb`, on the release page: `sudo apt install ./unibird-helper_<version>_all.deb` installs the helper for all users together with `openconnect` and `ocproxy`, in place of `install.py`.
 - A tunnel left behind by a helper that ended hard, for example at a power cut, is ended at the next start only if the system has not been restarted since. After a restart process numbers count afresh, and the helper could end processes of yours that only had the same number.
 - The mail fetch right after connecting writes a line to Thunderbird's error console: whether it was started or why not, and whether Thunderbird was offline, its server busy or a mail check still running. A connection after which no mail arrives can then be explained.

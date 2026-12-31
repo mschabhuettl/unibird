@@ -768,6 +768,10 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       async removeSecret(name) {
         await removeSecretLogins(name);
       },
+      // Thunderbird in a Snap or Flatpak cannot start a native messaging host outside its sandbox.
+      async sandbox() {
+        return Services.env.get("SNAP") ? "Snap" : Services.env.exists("FLATPAK_ID") ? "Flatpak" : "";
+      },
       async checkMail(interactive) {
         // Not while the "No proxy for" list sends the fetch direct.
         const skipped = !activePort ? "no route" : !mapping?.enabled ? "not enabled" : !validateMapping() ? "mapping invalid" : bypassEntry() ? "No proxy for" : null;

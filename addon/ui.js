@@ -35,7 +35,8 @@ async function render(rescan = false) {
     action.disabled = action.dataset.action === "connect" && ["account_missing", "reconfirm", "helper_missing", "disabled"].includes(view.key);
     // An older helper still carries mail, the way before the Unix socket: a hint to update it.
     document.getElementById("helperHint").hidden = view.key !== "helper_missing" && !view.outdated;
-    document.getElementById("helperWhere").textContent = t(view.key !== "helper_missing" && view.outdated ? "helper_outdated" : "helper_where");
+    document.getElementById("helperWhere").textContent = view.key !== "helper_missing" && view.outdated ? t("helper_outdated") :
+      view.sandbox ? browser.i18n.getMessage("helper_sandbox", [view.sandbox]) : t("helper_where");
   }
   const reason = document.getElementById("reason");
   if (reason) {

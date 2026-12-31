@@ -58,7 +58,7 @@ Left: without the helper, the window points to the release page. Right: the opti
 
 ## Installation
 
-Requirements: Thunderbird 140 ESR to 163 (tested with 140.17.0esr, 162.0 and 163.0b4), Linux 5.3 or newer, Python 3.9 or newer, `openconnect` and `ocproxy`.
+Requirements: Thunderbird 140 ESR to 163 (tested with 140.17.0esr, 153.9.0esr, 162.0 and 163.0b4), not as a Snap or Flatpak, Linux 5.3 or newer, Python 3.9 or newer, `openconnect` and `ocproxy`.
 
 Thunderbird 163 moves its password store to a new format on its first start; if a Primary Password is set, Thunderbird asks for it at that start. UniBird needs nothing for this. Measured on new profiles of 163.0b4 without a Primary Password: the move took about half a second, showed nothing, and the protection stood as usual.
 
@@ -67,6 +67,7 @@ UniBird contains an Experiment and therefore declares an upper limit (`strict_ma
 - Arch Linux: `openconnect` from the official repositories, `ocproxy` from the AUR.
 - Fedora: `sudo dnf install openconnect ocproxy`.
 - Debian, Ubuntu: `sudo apt install openconnect ocproxy`.
+- Ubuntu installs Thunderbird as a Snap since 24.04. A Snap or Flatpak cannot start the helper, and UniBird then names this in its window. Use Thunderbird from thunderbird.net or a package of your distribution that is not a Snap or Flatpak.
 - The helper and `install.py` look for `openconnect` on `PATH`, then in `/usr/sbin` and `/sbin`, where Debian and Ubuntu put it and which a desktop user's `PATH` often lacks.
 - If `ocproxy` is missing, the helper uses `tunsocks` if it is installed. This path is untested: there is neither a test with `tunsocks` nor a stand-in for it.
 
@@ -85,7 +86,7 @@ From 0.1.2 on, Thunderbird updates the add-on from the release page by itself, a
 
 **"Helper missing" although the helper is installed:** UniBird shows this state also when `openconnect` or `ocproxy` is not found. Run `python3 install.py` from the helper archive again; it names what is missing and the packages to install. Once they are installed, UniBird finds them within about a minute, without a new install of the helper. If nothing is missing and the helper was just installed, restart Thunderbird.
 
-On Windows and macOS there is no helper; UniBird shows "Helper missing" there, and "Open webmail" remains usable. Thunderbird as a Flatpak or Snap needs its own native messaging connection and is not supported.
+On Windows and macOS there is no helper; UniBird shows "Helper missing" there, and "Open webmail" remains usable. Thunderbird as a Flatpak or Snap cannot start the helper and is not supported; UniBird says so in its window, and `install.py` says so when it finds such a Thunderbird.
 
 ## Signing in automatically (optional, off)
 

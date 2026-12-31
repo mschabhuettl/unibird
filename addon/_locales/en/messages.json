@@ -271,6 +271,14 @@
   "helper_where": {
     "message": "UniBird needs its helper program on this computer, and the programs openconnect and ocproxy. The helper is on the release page, with instructions. If it is installed already, run python3 install.py from its archive again: it names what is missing."
   },
+  "helper_sandbox": {
+    "message": "Thunderbird runs here as a $KIND$ package and from there cannot start the helper program. UniBird needs Thunderbird from thunderbird.net or a package of your distribution that is not a Snap or Flatpak.",
+    "placeholders": {
+      "kind": {
+        "content": "$1"
+      }
+    }
+  },
   "releases": {
     "message": "Open release page"
   },

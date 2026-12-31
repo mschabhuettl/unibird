@@ -35,6 +35,10 @@ async function send(identityId) {
   log({ window: view && { hidden: view.document.getElementById("helperHint").hidden, text: view.document.getElementById("helperWhere").textContent,
     connect: view.document.querySelector('[data-action="connect"]').disabled } });
   await browser.tabs.remove(tab.id);
+  if (FIXTURE.windowOnly) {
+    log({ nohelperComplete: true });
+    return;
+  }
   await browser.unibird.testBiff();
   log({ uni: await send("id1") });
   await pause(1000);
