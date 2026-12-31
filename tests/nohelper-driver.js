@@ -9,6 +9,25 @@ async function send(identityId) {
 }
 (async () => {
   await pause(1000);
+  // Thunderbird's list of allowed Experiment add-ons: the notice, the buttons, and the entry across starts.
+  if (FIXTURE.allowlist) {
+    const key = "extensions.experiments.allowed";
+    const stage = (await browser.unibird.testPrefs(["unibird.fixture.stage"]))["unibird.fixture.stage"];
+    const before = (await browser.unibird.testPrefs([key]))[key];
+    const { allowance } = await handleMessage({ action: "view" });
+    const tab = await browser.tabs.create({ url: "popup.html" });
+    await pause(1500);
+    const popup = browser.extension.getViews({ type: "tab" }).find(item => item.location.pathname.endsWith("/popup.html")).document;
+    const shown = !popup.getElementById("experiments").hidden;
+    const button = popup.getElementById(stage === 1 ? "allowButton" : "disallowButton");
+    // The button as the user clicks it where the notice shows; elsewhere the same action directly.
+    if (shown) button.click(); else await handleMessage({ action: stage === 1 ? "allow" : "disallow" });
+    await pause(1500);
+    log({ allowlist: { stage, channel: allowance.channel, before, shown, state: popup.getElementById("experimentsState").textContent,
+      after: (await browser.unibird.testPrefs([key]))[key] } });
+    await browser.tabs.remove(tab.id);
+    return;
+  }
   // A new profile without any account: the UniBird window and the settings as the user opens them.
   if (FIXTURE.noAccount) {
     await refresh();

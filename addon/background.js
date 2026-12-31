@@ -542,12 +542,13 @@ function showState() {
 }
 setInterval(showState, 1000);
 const RELEASES = "https://github.com/mschabhuettl/unibird/releases";
+const EXPERIMENTS = "https://thunderbird.topicbox.com/groups/addons/T5426c1d2b0ba520c";
 async function handleMessage(message) {
   switch (message.action) {
     case "view": {
       const chosen = await account();
       return { ...state, bypass, running: ownTunnel, outdated, refused, enabled, selected, stopPending, address: chosen?.identities.find(identity => Policy.isUniversity(identity.email, UNIVERSITY.domain))?.email,
-        candidates: await browser.unibird.candidates(), sandbox: await browser.unibird.sandbox() };
+        candidates: await browser.unibird.candidates(), sandbox: await browser.unibird.sandbox(), allowance: await browser.unibird.allowance() };
     }
     case "refresh": return refresh();
     case "connect": autoRenewals = 0; connect(); return {};
@@ -564,6 +565,10 @@ async function handleMessage(message) {
     case "webmail": return browser.windows.openDefaultBrowser(UNIVERSITY.gateway);
     case "guide": return browser.windows.openDefaultBrowser(UNIVERSITY.guide);
     case "releases": return browser.windows.openDefaultBrowser(RELEASES);
+    // Only on the user's click: UniBird in, or out of, Thunderbird's list of allowed Experiment add-ons.
+    case "allow": return browser.unibird.allow(true);
+    case "disallow": return browser.unibird.allow(false);
+    case "experiments": return browser.windows.openDefaultBrowser(EXPERIMENTS);
     case "options": return browser.runtime.openOptionsPage();
     // The options page changes the automatic sign-in: a running one ends, the user goes on by hand.
     case "settings": settingsAbort?.abort(); return {};
@@ -571,7 +576,7 @@ async function handleMessage(message) {
   }
 }
 browser.runtime.onMessage.addListener(message => {
-  if (["view", "refresh", "connect", "disconnect", "choose", "webmail", "guide", "releases", "options", "settings"].includes(message?.action)) return handleMessage(message);
+  if (["view", "refresh", "connect", "disconnect", "choose", "webmail", "guide", "releases", "options", "settings", "allow", "disallow", "experiments"].includes(message?.action)) return handleMessage(message);
   return undefined;
 });
 browser.alarms.onAlarm.addListener(async alarm => {

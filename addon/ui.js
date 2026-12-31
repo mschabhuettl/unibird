@@ -38,6 +38,14 @@ async function render(rescan = false) {
     document.getElementById("helperWhere").textContent = view.key !== "helper_missing" && view.outdated ? t("helper_outdated") :
       view.sandbox ? browser.i18n.getMessage("helper_sandbox", [view.sandbox]) : t("helper_where");
   }
+  const experiments = document.getElementById("experiments");
+  if (experiments) {
+    // Only on Thunderbird's release channel, where the block is announced; entered only by a click.
+    experiments.hidden = view.allowance?.channel !== "release";
+    document.getElementById("experimentsState").textContent = t(view.allowance?.allowed ? "experiments_entered" : "experiments_not_entered");
+    document.getElementById("allowButton").hidden = Boolean(view.allowance?.allowed);
+    document.getElementById("disallowButton").hidden = !view.allowance?.allowed;
+  }
   const reason = document.getElementById("reason");
   if (reason) {
     // Held by a "No proxy for" entry: that is the cause, and connecting changes nothing.

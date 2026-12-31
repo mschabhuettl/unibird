@@ -460,6 +460,25 @@ test("the popup says that Thunderbird as a Snap or Flatpak cannot start the help
   await vm.runInContext("render()", context);
   assert.equal(ids.helperWhere.textContent, "helper_outdated");
 });
+test("the notice on Thunderbird's coming block of Experiments shows only on the release channel, with the entry's state and one button", async () => {
+  const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
+  const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere", "experiments", "experimentsState", "allowButton", "disallowButton"].map(id => [id, element()]));
+  let view = { key: "disconnected", allowance: { channel: "release", allowed: false }, candidates: [] };
+  const browser = { i18n: { getMessage: (name, values) => values ? `${name}:${values.join(",")}` : name }, runtime: { onMessage: { addListener() {} }, sendMessage: async () => view } };
+  const document = { documentElement: {}, querySelectorAll: () => [], getElementById: id => ids[id] ?? null };
+  const context = vm.createContext({ browser, document, Option: function () {}, setInterval: () => 0, console });
+  for (const file of ["addon/university.js", "addon/policy.js", "addon/ui.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  await settle();
+  assert.deepEqual([ids.experiments.hidden, ids.experimentsState.textContent, ids.allowButton.hidden, ids.disallowButton.hidden], [false, "experiments_not_entered", false, true]);
+  view = { key: "disconnected", allowance: { channel: "release", allowed: true }, candidates: [] };
+  await vm.runInContext("render()", context);
+  assert.deepEqual([ids.experiments.hidden, ids.experimentsState.textContent, ids.allowButton.hidden, ids.disallowButton.hidden], [false, "experiments_entered", true, false]);
+  for (const channel of ["esr", "beta", ""]) {
+    view = { key: "disconnected", allowance: { channel, allowed: false }, candidates: [] };
+    await vm.runInContext("render()", context);
+    assert.equal(ids.experiments.hidden, true, channel);
+  }
+});
 test("the popup names many connections the helper refused, as another program may be at work", async () => {
   const element = () => ({ textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, value: "", addEventListener() {} });
   const ids = Object.fromEntries(["status", "address", "checked", "expires", "error", "primary", "helperHint", "helperWhere"].map(id => [id, element()]));

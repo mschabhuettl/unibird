@@ -295,5 +295,23 @@
   },
   "tunnel_running": {
     "message": "Tunnel steht, Mail geht trotzdem direkt"
+  },
+  "experiments_notice": {
+    "message": "Thunderbird will Add-ons der Art von UniBird (Experiments) im Release-Kanal sperren, angekündigt für das nächste ESR im Sommer 2027. UniBird kann sich in Thunderbirds Liste der erlaubten Add-ons eintragen; das geschieht nur, wenn du unten klickst. Sperrt Thunderbird später auch diese Liste, bleibt nur Thunderbird ESR."
+  },
+  "experiments_entered": {
+    "message": "UniBird steht in der Liste der erlaubten Add-ons."
+  },
+  "experiments_not_entered": {
+    "message": "UniBird steht nicht in der Liste der erlaubten Add-ons."
+  },
+  "experiments_allow": {
+    "message": "UniBird in die Liste eintragen"
+  },
+  "experiments_disallow": {
+    "message": "UniBird aus der Liste nehmen"
+  },
+  "experiments_source": {
+    "message": "Ankündigung von Thunderbird"
   }
 }

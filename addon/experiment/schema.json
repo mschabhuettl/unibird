@@ -9,7 +9,7 @@
   {"name":"hasSecret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]}]},
   {"name":"removeSecret","type":"function","async":true,"parameters":[{"name":"name","type":"string","enum":["totp","twofa"]}]},
   {"name":"checkMail","type":"function","async":true,"parameters":[{"name":"interactive","type":"boolean","optional":true}]},
-  {"name":"sandbox","type":"function","async":true,"parameters":[]}
+  {"name":"sandbox","type":"function","async":true,"parameters":[]},{"name":"allowance","type":"function","async":true,"parameters":[]},{"name":"allow","type":"function","async":true,"parameters":[{"name":"entered","type":"boolean"}]}
 ],"events":[
   {"name":"onBypassChanged","type":"function","parameters":[]}
 ]}]

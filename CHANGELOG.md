@@ -2,6 +2,8 @@
 
 ## 0.1.6
 
+- Thunderbird is to block add-ons with Experiment APIs, as UniBird is one, on its release channel, announced for the next ESR in summer 2027; an add-on in its list of allowed add-ons stays usable. On the release channel the UniBird window and settings say so, with a link to the announcement, and offer to enter UniBird in that list or take it out again. Nothing is written without that click.
+
 ## 0.1.5
 
 - Thunderbird as a Snap, as Ubuntu installs it, or as a Flatpak cannot start the helper. The UniBird window now says so in the state "Helper missing" in place of pointing to the helper, and `install.py` says so when it finds such a Thunderbird.

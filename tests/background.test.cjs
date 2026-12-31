@@ -26,7 +26,7 @@ function fixture({ stored = { selected: "account1", enabled: true }, noHelper = 
     accounts: { list: async () => accountList, onDeleted: event("deleted"), onUpdated: event("updated") },
     unibird: { onBypassChanged: event("bypass"), inspect: async () => (hooks.inspected?.(), { mapping: "mapping" in hooks ? hooks.mapping : { accountId: "account1", enabled: stored.enabled !== false }, valid: true, bypass: hooks.bypass ?? null }), hasSecret: async () => true,
       candidates: async () => accountList.filter(item => item.identities.some(identity => identity.email.endsWith("@edu.uni-graz.at"))),
-      setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; }, sandbox: async () => hooks.sandbox ?? "" },
+      setPort: async port => { counters.ports.push(port); return Boolean(port && reachable); }, choose: async (...args) => { counters.chosen.push(args); }, checkMail: async interactive => { counters.fetches = [...(counters.fetches || []), interactive]; }, sandbox: async () => hooks.sandbox ?? "", allowance: async () => hooks.allowance ?? { channel: "esr", allowed: false }, allow: async entered => { counters.allowed = [...(counters.allowed || []), entered]; } },
     windows: { create: async () => { counters.dialogs++; }, remove: async () => {} },
     notifications: { create: async () => { counters.notices++; if (noticeFailure) throw new Error("desktop_unavailable"); } },
     compose: { onBeforeSend: event("send") },
@@ -102,6 +102,15 @@ test("the view names a Thunderbird that runs as a Snap or Flatpak", async () => 
   assert.equal(view.sandbox, "Flatpak");
   f.hooks.sandbox = "";
   assert.equal((await f.listeners.message({ action: "view" })).sandbox, "");
+});
+test("the view names Thunderbird's channel and UniBird's entry in the allowed list; only the user's actions change the entry", async () => {
+  const f = fixture({ hooks: { allowance: { channel: "release", allowed: false } } });
+  await tick();
+  assert.deepEqual((await f.listeners.message({ action: "view" })).allowance, { channel: "release", allowed: false });
+  assert.equal(f.counters.allowed, undefined);
+  await f.listeners.message({ action: "allow" });
+  await f.listeners.message({ action: "disallow" });
+  assert.deepEqual(f.counters.allowed, [true, false]);
 });
 test("repeated connect clicks share one sign-in; disconnect cancels it", async () => {
   const f = fixture();

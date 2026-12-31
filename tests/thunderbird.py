@@ -725,6 +725,35 @@ class Suite:
         print(f"PASS {label}: while the first profile was connected the second showed {result['seen']!r} before and after Connect "
               f"and Disconnect, sent no university mail ({result['uni'][:40]!r}), routed none; the first stayed connected", flush=True)
 
+    def allowlist(self, binary, version):
+        """Thunderbird's list of allowed Experiment add-ons: entered by a click, it keeps UniBird running
+        where Thunderbird suppresses Experiments; taken out, UniBird no longer starts there."""
+        label = f"{version}-allowlist"
+        folder, profile = self.profile(label)
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "nohelper", {"allowlist": True})
+        env = self.home(folder)
+        seen = []
+        for stage, suppressed in ((1, False), (2, True), (3, True)):
+            (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "unibird.fixture.stage": stage, "extensions.experiments.suppressed": suppressed}))
+            output = self.launch(binary, profile, folder / f"thunderbird-{stage}.log", env, 40, done=['"allowlist":'])
+            assert 'UNIBIRD_TEST {"error":' not in output, f"{label}-{stage}: driver error"
+            seen.append(next((r["allowlist"] for r in self.records(output) if "allowlist" in r), None))
+        first, second, third = seen
+        assert first and second, f"{label}: UniBird did not run: {seen}"
+        release = first["channel"] == "release"
+        entered = "UniBird is in the list of allowed add-ons."
+        assert first["shown"] == release and (first["state"] == entered or not release), f"{label}: notice: {first}"
+        assert ADDON_ID not in (first["before"] or "") and ADDON_ID in first["after"].split(","), f"{label}: not entered: {first}"
+        assert ADDON_ID not in (second["after"] or "").split(","), f"{label}: not taken out: {second}"
+        # Thunderbird 140 has no suppression; from 153 its own entries stay in the list.
+        suppressing = first["before"] is not None
+        if suppressing:
+            assert first["after"].split(",")[:-1] == first["before"].split(",") == second["after"].split(","), f"{label}: Thunderbird's entries: {seen}"
+            assert third is None, f"{label}: UniBird ran while suppressed and not on the list: {third}"
+        print(f"PASS {label}: channel {first['channel']}: notice {'shown' if first['shown'] else 'hidden'}; entered "
+              f"({first['after']}); " + ("with Experiments suppressed UniBird still started, taken out it no longer did"
+              if suppressing else "Thunderbird has no suppression here") , flush=True)
+
     def noaccount(self, binary, version):
         label = f"{version}-noaccount"
         folder, profile = self.profile(label)
@@ -1373,7 +1402,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "nohelper-flatpak", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "noaccount", "profiles", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
+         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "noaccount", "profiles", "allowlist", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):
@@ -1539,6 +1568,8 @@ def main():
                     suite.keys(binary, version)
                 elif mode == "becomes":
                     suite.becomes(binary, version)
+                elif mode == "allowlist":
+                    suite.allowlist(binary, version)
                 elif mode == "profiles":
                     suite.profiles(binary, version)
                 elif mode == "noaccount":

@@ -4,6 +4,9 @@ var { ExtensionCommon } = ChromeUtils.importESModule("resource://gre/modules/Ext
 var { MailServices } = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
 var { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
 var { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+
+const ALLOWED_EXPERIMENTS = "extensions.experiments.allowed";
+const allowedExperiments = (branch = Services.prefs) => branch.getStringPref(ALLOWED_EXPERIMENTS, "").split(",").map(id => id.trim()).filter(Boolean);
 const PREF = "extensions.unibird.mapping";
 const pps = Cc["@mozilla.org/network/protocol-proxy-service;1"].getService(Ci.nsIProtocolProxyService);
 let mapping = null;
@@ -681,6 +684,7 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
     removal = null;
   }
   getAPI(context) {
+    const own = this.extension.id;
     return { unibird: {
       onBypassChanged: new ExtensionCommon.EventManager({ context, name: "unibird.onBypassChanged", register: fire => {
         bypassListeners.add(fire);
@@ -771,6 +775,19 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
       // Thunderbird in a Snap or Flatpak cannot start a native messaging host outside its sandbox.
       async sandbox() {
         return Services.env.get("SNAP") ? "Snap" : Services.env.exists("FLATPAK_ID") ? "Flatpak" : "";
+      },
+      // Thunderbird is to block Experiment add-ons on its release channel unless they are on its
+      // list of allowed ones. UniBird enters itself only when the user asks, with Thunderbird's own
+      // entries read afresh each time and any other entry kept.
+      async allowance() {
+        return { channel: Services.prefs.getDefaultBranch("").getCharPref("app.update.channel", ""), allowed: allowedExperiments().includes(own) };
+      },
+      async allow(entered) {
+        const defaults = allowedExperiments(Services.prefs.getDefaultBranch(""));
+        const kept = [...new Set([...defaults, ...allowedExperiments()])].filter(id => id !== own);
+        if (entered) Services.prefs.setStringPref(ALLOWED_EXPERIMENTS, [...kept, own].join(","));
+        else if (kept.length === defaults.length) Services.prefs.clearUserPref(ALLOWED_EXPERIMENTS);
+        else Services.prefs.setStringPref(ALLOWED_EXPERIMENTS, kept.join(","));
       },
       async checkMail(interactive) {
         // Not while the "No proxy for" list sends the fetch direct.

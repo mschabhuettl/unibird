@@ -172,6 +172,31 @@ test("a Thunderbird in a Snap or Flatpak is named by the environment those set",
   variables.set("SNAP", "/snap/thunderbird/123");
   assert.equal(await f.api.sandbox(), "Snap");
 });
+test("UniBird enters itself in Thunderbird's list of allowed Experiment add-ons only when asked, and keeps the other entries", async () => {
+  const f = fixture();
+  const key = "extensions.experiments.allowed";
+  const defaults = new Map([["app.update.channel", "release"], [key, "tbpro-add-on@thunderbird.net,owl@beonex.com"]]);
+  f.services.prefs.getDefaultBranch = () => ({ getCharPref: (name, fallback) => defaults.get(name) ?? fallback, getStringPref: (name, fallback) => defaults.get(name) ?? fallback });
+  f.services.prefs.getStringPref = (name, fallback) => f.prefs.get(name) ?? defaults.get(name) ?? fallback;
+  assert.deepEqual({ ...await f.api.allowance() }, { channel: "release", allowed: false });
+  assert.equal(f.prefs.has(key), false);
+  await f.api.allow(true);
+  assert.equal(f.prefs.get(key), "tbpro-add-on@thunderbird.net,owl@beonex.com,unibird@mschabhuettl.github.io");
+  assert.deepEqual({ ...await f.api.allowance() }, { channel: "release", allowed: true });
+  // Thunderbird's own list is read afresh: an entry it adds later is kept.
+  defaults.set(key, "tbpro-add-on@thunderbird.net,owl@beonex.com,new@thunderbird.net");
+  await f.api.allow(true);
+  assert.equal(f.prefs.get(key), "tbpro-add-on@thunderbird.net,owl@beonex.com,new@thunderbird.net,unibird@mschabhuettl.github.io");
+  await f.api.allow(false);
+  assert.equal(f.prefs.has(key), false);
+  assert.deepEqual({ ...await f.api.allowance() }, { channel: "release", allowed: false });
+  // An entry of the user's own stays when UniBird takes itself out.
+  f.prefs.set(key, "owl@beonex.com, mine@example.org ,unibird@mschabhuettl.github.io");
+  await f.api.allow(false);
+  assert.equal(f.prefs.get(key), "tbpro-add-on@thunderbird.net,owl@beonex.com,new@thunderbird.net,mine@example.org");
+  defaults.set("app.update.channel", "esr");
+  assert.equal((await f.api.allowance()).channel, "esr");
+});
 test("startup guard is persisted and restored on disabling", async () => {
   const f = fixture();
   f.prefs.set("mail.server.server1.login_at_startup", true);
