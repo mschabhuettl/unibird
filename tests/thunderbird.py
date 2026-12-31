@@ -697,6 +697,21 @@ class Suite:
         print(f"PASS {label}: as a Flatpak the window says that Thunderbird cannot start the helper", flush=True)
 
     # ----- helper installed after Thunderbird first ran in a fresh home ------------------
+    def noaccount(self, binary, version):
+        label = f"{version}-noaccount"
+        folder, profile = self.profile(label)
+        # A new profile: no account at all, so Thunderbird opens its account setup.
+        (profile / "prefs.js").write_text("")
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "nohelper", {"noAccount": True})
+        env = self.home(folder)
+        output = self.launch(binary, profile, folder / "thunderbird.log", env, 30, done=['"noAccount":'])
+        assert 'UNIBIRD_TEST {"error":' not in output, f"{label}: driver error"
+        seen = next(r["noAccount"] for r in self.records(output) if "noAccount" in r)
+        expected = {"state": "account_missing", "status": "○ Account missing", "connect": True, "empty": True, "choice": False}
+        assert seen == expected, f"{label}: without an account: {seen}"
+        print(f"PASS {label}: a profile without any account: window {seen['status']!r} with Connect disabled; "
+              f"the settings say to set up the university account first", flush=True)
+
     def freshhome(self, binary, version):
         label = f"{version}-freshhome"
         folder, profile = self.profile(label)
@@ -1330,7 +1345,7 @@ def certificates(work):
 
 
 MODES = ["up", "down", "exception", "nohelper", "nohelper-flatpak", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
-         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
+         "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "noaccount", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
 class NotExercised(AssertionError):
@@ -1496,6 +1511,8 @@ def main():
                     suite.keys(binary, version)
                 elif mode == "becomes":
                     suite.becomes(binary, version)
+                elif mode == "noaccount":
+                    suite.noaccount(binary, version)
                 elif mode == "freshhome":
                     suite.freshhome(binary, version)
                 elif mode == "bypass":

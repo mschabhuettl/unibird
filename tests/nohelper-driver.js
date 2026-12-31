@@ -9,6 +9,20 @@ async function send(identityId) {
 }
 (async () => {
   await pause(1000);
+  // A new profile without any account: the UniBird window and the settings as the user opens them.
+  if (FIXTURE.noAccount) {
+    await refresh();
+    const tab = await browser.tabs.create({ url: "popup.html" });
+    await browser.runtime.openOptionsPage();
+    await pause(2000);
+    const views = browser.extension.getViews({ type: "tab" });
+    const popup = views.find(item => item.location.pathname.endsWith("/popup.html")).document;
+    const options = views.find(item => item.location.pathname.endsWith("/options.html")).document;
+    log({ noAccount: { state: state.key, status: popup.getElementById("status").textContent, connect: popup.getElementById("primary").disabled,
+      empty: !options.getElementById("empty").hidden, choice: !options.getElementById("choice").hidden } });
+    await browser.tabs.remove(tab.id);
+    return;
+  }
   await handleMessage({ action: "choose", accountId: "account1", enabled: true });
   log({ state: state.key });
   // A fresh home: only the helper's state is wanted, from a complete check after choosing.
