@@ -259,12 +259,12 @@ class Suite:
     def events(self, since):
         return [json.loads(line) for line in self.events_path.read_text().splitlines()[since:]]
 
-    def launch(self, binary, profile, log_path, env, seconds, done=(), triggers=()):
+    def launch(self, binary, profile, log_path, env, seconds, done=(), triggers=(), headless=True):
         """Runs Thunderbird until a done marker appears in its log or the time is up.
         triggers: (marker, action) pairs, each action runs once when its marker appears."""
         pending = list(triggers)
         with log_path.open("a") as output:
-            process = subprocess.Popen([str(binary), "--headless", "--no-remote", "--profile", str(profile)],
+            process = subprocess.Popen([str(binary), *(["--headless"] if headless else []), "--no-remote", "--profile", str(profile)],
                                        stdout=output, stderr=subprocess.STDOUT, env=env)
             deadline = time.monotonic() + seconds
             try:
@@ -645,6 +645,37 @@ class Suite:
         assert not self.message(events, UNI, "127.0.0.1") and not self.message(events, UNI, "127.0.0.9")
         assert {"other": "sent"} in records and self.message(events, OTHER, "127.0.0.1"), records
         print(f"PASS {label}: state Helfer fehlt, the window shows the hint with install.py and Connect disabled, mapped mail blocked and its send cancelled, other account sends", flush=True)
+
+    def screenshot(self, binary, version):
+        """docs/images/helper-missing.png: the UniBird window in the state "Helper missing" on a
+        virtual screen. A popup stays open only under a window manager."""
+        label = f"{version}-screenshot"
+        folder, profile = self.profile(label)
+        prefs = account_prefs(self.config, UNI)
+        prefs["mail.identity.id1.useremail"] = "max.mustermann@edu.uni-graz.at"
+        (profile / "prefs.js").write_text(pref_lines(prefs))
+        self.package(profile / f"extensions/{ADDON_ID}.xpi", "nohelper", {"screenshot": True})
+        display = ":91"
+        screen = subprocess.Popen(["Xvfb", display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"], stderr=subprocess.DEVNULL)
+        manager = None
+        target = ROOT / "docs/images/helper-missing.png"
+        try:
+            time.sleep(1)
+            manager = subprocess.Popen(["openbox"], env={**os.environ, "DISPLAY": display}, stderr=subprocess.DEVNULL)
+            env = {**self.home(folder, helper=False), "DISPLAY": display}
+            # The window opens below the toolbar button at the right of this screen.
+            capture = lambda: (time.sleep(2), subprocess.run(["import", "-display", display, "-window", "root",
+                                                              "-crop", "700x500+425+22", "+repage", "-strip", str(target)], check=True))
+            output = self.launch(binary, profile, folder / "thunderbird.log", env, 60, done=['"shot":true'],
+                                 triggers=[('"popup":', capture)], headless=False)
+        finally:
+            if manager:
+                manager.terminate()
+                manager.wait()
+            screen.terminate()
+            screen.wait()
+        assert {"afterConnect": "helper_missing", "error": None} in self.records(output), f"{label}: not in the state Helper missing"
+        print(f"WROTE {target.relative_to(ROOT)} with {version}", flush=True)
 
     # ----- helper installed after Thunderbird first ran in a fresh home ------------------
     def freshhome(self, binary, version):
@@ -1342,7 +1373,8 @@ def main():
                         "each holds copies of Thunderbird, several hundred MB; a passed run is removed, the latest three failed ones stay")
     args = parser.parse_args()
     modes = args.only.split(",") if args.only else MODES
-    assert set(modes) <= set(MODES), modes
+    # On request only: needs Xvfb, openbox and ImageMagick, and writes the README's picture.
+    assert set(modes) <= set(MODES) | {"screenshot"}, modes
     sources = [args.binary] if args.binary else binaries()
     work = work_directory(args.work)
     passed = False
@@ -1451,6 +1483,8 @@ def main():
                     suite.addserver(binary, version)
                 elif mode == "prompt":
                     suite.prompt(binary, version)
+                elif mode == "screenshot":
+                    suite.screenshot(binary, version)
                 if mode == "drop":
                     services.terminate()
                     services.wait()

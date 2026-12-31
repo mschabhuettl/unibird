@@ -20,6 +20,14 @@ async function send(identityId) {
   connect();
   await pause(3000);
   log({ afterConnect: state.key, error: state.error });
+  if (FIXTURE.screenshot) {
+    // The window as the toolbar button opens it, for the picture in the README.
+    await browser.browserAction.openPopup();
+    log({ popup: true });
+    await pause(5000);
+    log({ shot: true });
+    return;
+  }
   // The UniBird window as the user opens it: its hint names the helper, the programs and install.py.
   const tab = await browser.tabs.create({ url: "popup.html" });
   await pause(1500);
