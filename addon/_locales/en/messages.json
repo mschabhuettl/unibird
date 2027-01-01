@@ -123,10 +123,13 @@
     "message": "The university connection is unavailable; your message stays open with its text and attachments."
   },
   "gateway_error": {
-    "message": "Sign-in could not be completed. Please try again."
+    "message": "Sign-in could not be completed. Please try again. If it keeps failing, the university may have changed its sign-in; the release page says whether a newer UniBird is needed."
   },
   "login_cancelled": {
     "message": "Sign-in was cancelled."
+  },
+  "login_unreachable": {
+    "message": "The university's sign-in page did not load within a minute. Check the network connection and connect again."
   },
   "login_timeout": {
     "message": "Sign-in took too long. Please try again."

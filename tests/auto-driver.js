@@ -86,10 +86,10 @@ async function loginWindowOpen() {
     await waitFor(() => state.key === "connected", "renewal", 90);
     log({ renewed: true });
   } else {
-    await waitFor(() => state.error === FIXTURE.expect, FIXTURE.expect, 60);
+    await waitFor(() => state.error === FIXTURE.expect, FIXTURE.expect, 90);
     log({ stopped: state.error, at: Date.now() / 1000 });
     await pause(12000);
-    log({ stillStopped: state.key === "signing_in" && state.error === FIXTURE.expect, windowOpen: await loginWindowOpen() });
+    log({ stillStopped: state.key === "signing_in" && state.error === FIXTURE.expect, windowOpen: await loginWindowOpen(), key: state.key, error: state.error });
   }
   await handleMessage({ action: "disconnect" });
   if (FIXTURE.source === "local") {

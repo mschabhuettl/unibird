@@ -1091,6 +1091,9 @@ class Suite:
     def product(self, binary, version, mode="product", gateway=None, expect=None, source="twofa", attempt=1, release=None, race=False):
         label = f"{version}-{mode}" + ("-local" if source == "local" else "") + (f"-{expect}" if expect and expect != "connected" else "")
         label += ("-race" if race else "") + (f"-helper{release}" if release else "")
+        # A changed sign-in: the stand-in's change names the run.
+        label += "".join(f"-{key.replace('_', '')}" for key in ("stall", "interstitial", "init_changed") if (gateway or {}).get(key))
+        self.changed_signin = next((key for key in ("stall", "interstitial", "init_changed") if (gateway or {}).get(key)), None)
         # A repeated run gets its own profile, log and name.
         label += f"-attempt{attempt}" if attempt > 1 else ""
         folder, profile = self.profile(label)
@@ -1366,6 +1369,21 @@ class Suite:
                   "trust answered no, ended session renewed once", flush=True)
             return
         stopped = next(r for r in records if "stillStopped" in r)
+        stopped_at = next(r["at"] for r in records if "stopped" in r)
+        if self.changed_signin in ("stall", "init_changed"):
+            # Ended with its own message and no window left behind, not waited out until the timeout.
+            assert stopped["key"] == "error" and stopped["error"] == expect and not stopped["windowOpen"], stopped
+            assert count("openconnect_start") == 0 and count("password_accepted") == 0 and count("twofa_request") == 0
+            if self.changed_signin == "stall":
+                stalled = next(e["time"] for e in events if e["kind"] == "login_stalled")
+                assert 55 < stopped_at - stalled < 75, f"{label}: ended {stopped_at - stalled:.0f} s after the page was asked for"
+                print(f"PASS {label}: the sign-in page never answered; after {stopped_at - stalled:.0f} s UniBird closed the window "
+                      f"and named it (state error, {expect})", flush=True)
+            else:
+                assert count("login_page") == 0 and count("group_selected") == 1
+                print(f"PASS {label}: the gateway named another sign-in method; UniBird opened no window and named it at once "
+                      f"(state error, {expect})", flush=True)
+            return
         assert stopped["stillStopped"] and stopped["windowOpen"], stopped
         assert count("openconnect_start") == 0
         if expect == "auto_code_refused":
@@ -1376,6 +1394,9 @@ class Suite:
             assert {"secretStored": True} in records and {"secretRemoved": True} in records, records
             print(f"PASS {label}: wrong secret, two computed codes refused by the TOTP check, stopped with the clock hint, "
                   "window left to the user", flush=True)
+        elif self.changed_signin == "interstitial":
+            assert count("password_accepted") == 1 and count("twofa_request") == 0 and count("otp_accepted") + count("otp_refused") == 0
+            print(f"PASS {label}: an unknown page after the password; nothing filled there, automation stopped, window left to the user", flush=True)
         else:
             assert count("password_accepted") + count("password_refused") == 0 and count("twofa_request") == 0
             assert count("login_page") == 1
@@ -1415,7 +1436,7 @@ def certificates(work):
     return ca, cert, key
 
 
-MODES = ["up", "down", "exception", "nohelper", "nohelper-flatpak", "product", "auto", "auto-refused", "auto-changed", "auto-local", "auto-local-wrong",
+MODES = ["up", "down", "exception", "nohelper", "nohelper-flatpak", "product", "auto", "auto-refused", "auto-changed", "auto-stall", "auto-interstitial", "auto-initchanged", "auto-local", "auto-local-wrong",
          "lifecycle", "hold-now", "hold-failed", "hold-uninstall", "hold-disable", "hold-exception", "hold-off", "startup", "drop", "failover", "auto-takeover", "auto-takeover-oldhelper", "auto-race", "auto-restart", "oldaddon", "auto-quit", "restart", "newaccount", "noaccount", "profiles", "allowlist", "freshhome", "addserver", "keys", "becomes", "prompt", "bypass"]
 
 
@@ -1537,6 +1558,12 @@ def main():
                     suite.product(binary, version, "auto", {"refuse": "all"}, "auto_code_refused")
                 elif mode == "auto-changed":
                     suite.product(binary, version, "auto", {"changed": True}, "auto_page_changed")
+                elif mode == "auto-stall":
+                    suite.product(binary, version, "auto", {"stall": True}, "login_unreachable")
+                elif mode == "auto-interstitial":
+                    suite.product(binary, version, "auto", {"interstitial": True}, "auto_page_changed")
+                elif mode == "auto-initchanged":
+                    suite.product(binary, version, "auto", {"init_changed": True}, "gateway_error")
                 elif mode == "auto-local":
                     suite.product(binary, version, "auto", {"refuse": "first"}, "connected", "local")
                 elif mode == "auto-quit":

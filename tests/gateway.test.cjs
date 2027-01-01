@@ -36,6 +36,30 @@ test("a page still loading, or a known origin, does not end the sign-in", async 
   assert.equal(await result, "login_cancelled");
 });
 
+// A minute becomes a few milliseconds: the long timers of the sign-in, shortened alike.
+function quick(tabs) {
+  const gateway = fixture(tabs);
+  const context = vm.createContext({ browser: { windows: { create: async () => ({ id: 1 }), remove: async () => {}, onRemoved: { addListener() {}, removeListener() {} } },
+    tabs: { query: async () => tabs() }, cookies: { remove: async () => {}, get: async () => null } }, URL, setInterval: (fn, ms) => setInterval(fn, ms / 20), clearInterval,
+    setTimeout: (fn, ms) => setTimeout(fn, ms >= 60000 ? ms / 1000 : ms), clearTimeout, AbortSignal });
+  for (const file of ["addon/university.js", "addon/gateway.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), context);
+  context.Gateway.init = gateway.init;
+  return context.Gateway;
+}
+
+test("a sign-in page that does not load within a minute ends the sign-in with its own message", async () => {
+  const gateway = quick(() => [{ id: 1, status: "loading" }]);
+  const result = await gateway.signIn(() => {}, new AbortController().signal).then(() => "signed in", error => error.message);
+  assert.equal(result, "login_unreachable");
+});
+
+test("once a page of the sign-in loaded, the user has the full time", async () => {
+  let calls = 0;
+  const gateway = quick(() => (++calls === 1 ? [{ id: 1, status: "complete", url: "https://login.uni-graz.at/auth/x" }] : [{ id: 1, status: "loading" }]));
+  const result = await gateway.signIn(() => {}, new AbortController().signal).then(() => "signed in", error => error.message);
+  assert.equal(result, "login_timeout");
+});
+
 // The requests as the real code builds them; the answers as parsed documents.
 const element = (localName, textContent = "", children = []) => ({ localName, textContent, children });
 const answer = ({ root = "config-auth", type = "complete", children = [], nested = null, error = false }) => ({

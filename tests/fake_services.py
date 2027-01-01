@@ -241,7 +241,9 @@ async def https(reader, writer, role):
                                 '<sso-v2-token-cookie-name>acSamlv2Token</sso-v2-token-cookie-name>'
                                 '<sso-v2-error-cookie-name>acSamlv2Error</sso-v2-error-cookie-name></auth>'
                                 '<auth-method>single-sign-on-v2</auth-method></config-auth>')
-                    event("group_selected")
+                    if mode().get("init_changed"):
+                        response = response.replace("single-sign-on-v2</auth-method>", "single-sign-on-v3</auth-method>")
+                    event("group_selected", changed=bool(mode().get("init_changed")))
             else:
                 assert xml.get("type") == "auth-reply", "type"
                 assert xml.findtext("auth/sso-token") == sso_token, "sso token"
@@ -276,13 +278,19 @@ async def https(reader, writer, role):
             # What the user would paste from the enrolment QR code; a wrong secret on request.
             secret = fixture_secrets["totp"] if not mode().get("wrong_secret") else base64.b32encode(secrets.token_bytes(20)).decode()
             response = f"otpauth://totp/Fixture:student?secret={secret.lower()}&issuer=Fixture&period={PERIOD}"
+        elif role == "login" and path == "/auth/realms/UniGraz/login" and mode().get("stall"):
+            event("login_stalled")
+            await asyncio.sleep(150)
+            return
         elif role == "login" and path == "/auth/realms/UniGraz/login":
             submitted.clear()
             response = login_page()
             event("login_page", changed=bool(mode().get("changed")))
         elif role == "login" and path == "/auth/realms/UniGraz/password" and method == "POST":
             if fields.get("username") == ["fixture@edu.uni-graz.at"] and fields.get("password") == [fixture_secrets["password"]]:
-                response = otp_page()
+                response = otp_page() if not mode().get("interstitial") else page(
+                    '<p>Bitte bestätige die neuen Nutzungsbedingungen.</p><input type="checkbox" id="terms" name="terms">'
+                    '<input type="submit" id="kc-accept" name="accept" value="Weiter">', "/auth/realms/UniGraz/terms")
                 event("password_accepted")
             else:
                 response = login_page('<p class="error">Ungültige Anmeldedaten.</p>')

@@ -123,10 +123,13 @@
     "message": "Die Uni-Verbindung fehlt; deine Nachricht bleibt mit Text und Anhängen geöffnet."
   },
   "gateway_error": {
-    "message": "Die Anmeldung konnte nicht abgeschlossen werden. Bitte versuche es erneut."
+    "message": "Die Anmeldung konnte nicht abgeschlossen werden. Bitte versuche es erneut. Scheitert es weiter, hat die Uni vielleicht ihre Anmeldung geändert; die Release-Seite sagt, ob ein neueres UniBird nötig ist."
   },
   "login_cancelled": {
     "message": "Die Anmeldung wurde abgebrochen."
+  },
+  "login_unreachable": {
+    "message": "Die Anmeldeseite der Uni hat innerhalb einer Minute nicht geladen. Prüfe die Netzwerkverbindung und verbinde erneut."
   },
   "login_timeout": {
     "message": "Die Anmeldung hat zu lange gedauert. Bitte versuche es erneut."

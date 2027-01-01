@@ -433,7 +433,7 @@ async function connectOnce(version) {
       // Another profile started its tunnel meanwhile: ours never ran, theirs is not ours to stop.
       if (error.message === "in_use") { state = inUse(); return; }
       const unsafe = error.message === "unsafe_directory" || await stopTunnel().then(() => false, stopError => stopError.message === "unsafe_directory");
-      const known = ["login_cancelled", "login_timeout", "tunnel_error", "helper_missing", "unsafe_directory", "port_taken", "status_error", "socket_error"];
+      const known = ["login_cancelled", "login_timeout", "login_unreachable", "tunnel_error", "helper_missing", "unsafe_directory", "port_taken", "status_error", "socket_error"];
       state = { key: error.message === "helper_missing" ? "helper_missing" : "error", checked: Date.now(), expires: null,
         // An unsafe directory also fails the stop; it is the cause to name.
         error: unsafe ? "unsafe_directory" : stopPending ? "stop_error" : error.message === "helper_missing" ? null :

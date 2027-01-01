@@ -46,9 +46,11 @@ var Gateway = {
       const token = await new Promise((resolve, reject) => {
         let busy = false;
         let unknown = 0;
+        let loaded = false;
         const finish = (error, value) => {
           clearInterval(timer);
           clearTimeout(timeout);
+          clearTimeout(unreachable);
           browser.windows.onRemoved.removeListener(removed);
           signal.removeEventListener("abort", aborted);
           if (error) reject(new Error(error)); else resolve(value);
@@ -61,6 +63,7 @@ var Gateway = {
           try {
             const tabs = await browser.tabs.query({ windowId: window.id });
             const allowed = [new URL(UNIVERSITY.gateway).origin, UNIVERSITY.loginOrigin];
+            loaded ||= tabs.some(tab => tab.status === "complete" && tab.url && allowed.includes(new URL(tab.url).origin));
             if (tabs.some(tab => tab.url?.startsWith("https:") && !allowed.includes(new URL(tab.url).origin))) {
               finish("gateway_error");
               return;
@@ -85,6 +88,8 @@ var Gateway = {
           finally { busy = false; }
         }, 400);
         const timeout = setTimeout(() => finish("login_timeout"), 600000);
+        // A sign-in page that never loads is named, not waited for until the timeout.
+        const unreachable = setTimeout(() => { if (!loaded) finish("login_unreachable"); }, 60000);
         browser.windows.onRemoved.addListener(removed);
         signal.addEventListener("abort", aborted, { once: true });
         if (signal.aborted) aborted();
