@@ -258,7 +258,7 @@
     "message": "Gespeichert. UniBird ist für dieses Konto aus; seine Mail geht ohne VPN."
   },
   "helper_outdated": {
-    "message": "Der laufende Helfer ist älter als dieses Add-on. Installiere den aktuellen Helfer von der Release-Seite mit python3 install.py, das auch den alten beendet, und starte Thunderbird neu; bis dahin geht die Mail auf dem bisherigen Weg."
+    "message": "Der laufende Helfer ist älter als dieses Add-on. Aktualisiere den Helfer auf dem Weg, auf dem er installiert wurde: das .deb von der Release-Seite oder das Paket deiner Distribution, oder python3 install.py von der Release-Seite, das auch den alten beendet. Ein Helfer aus install.py hat Vorrang vor einem Paket. Starte dann Thunderbird neu; bis dahin geht die Mail auf dem bisherigen Weg."
   },
   "socket_error": {
     "message": "Der Helfer konnte seinen privaten Socket nicht anlegen, etwa weil XDG_RUNTIME_DIR fehlt und der Pfad des Home-Verzeichnisses zu lang ist oder ungewöhnliche Zeichen enthält, oder weil das System dafür zu alt ist (Linux vor 5.3 oder Python vor 3.9). Uni-Mail bleibt gesperrt."
