@@ -113,6 +113,44 @@ class ProtocolTests(unittest.TestCase):
             installed = subprocess.run([sys.executable, ROOT / "helper/install.py"], env=env, check=True, capture_output=True, text=True).stdout
             self.assertIn("Thunderbird as a Snap or Flatpak cannot start the helper", installed)
 
+    def test_the_installer_enters_unibird_in_thunderbirds_list_of_allowed_experiments_only_when_asked(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            env = dict(os.environ, HOME=str(home), LANG="C.UTF-8")
+            env.pop("XDG_CONFIG_HOME", None)
+            # Thunderbird 153 and later make new profiles under ~/.config/thunderbird, older ones under ~/.thunderbird.
+            new, old, elsewhere, own = home / ".config/thunderbird/a.default", home / ".thunderbird/b.default", home / "c", home / ".thunderbird/d.default"
+            for directory in (new, old, elsewhere, own):
+                directory.mkdir(parents=True)
+            (home / ".config/thunderbird/profiles.ini").write_text(
+                f"[Install4F96D1932A9F858E]\nDefault=a.default\n\n[Profile0]\nName=a\nIsRelative=1\nPath=a.default\n\n"
+                f"[Profile1]\nName=c\nIsRelative=0\nPath={elsewhere}\n")
+            (home / ".thunderbird/profiles.ini").write_text("[Profile0]\nName=b\nIsRelative=1\nPath=b.default\n\n[Profile1]\nName=d\nIsRelative=1\nPath=d.default\n")
+            (new / "prefs.js").write_text('user_pref("extensions.experiments.allowed", "mine@example.org");\n')
+            (old / "user.js").write_text('user_pref("mail.biff.play_sound", false);\n')
+            mine = 'user_pref("extensions.experiments.allowed", "mine@example.org");\n'
+            (own / "user.js").write_text(mine)
+            run = lambda *args: subprocess.run([sys.executable, ROOT / "helper/install.py", *args], env=env, check=True, capture_output=True, text=True).stdout
+            asked = run()
+            self.assertIn("--allow-experiment", asked)
+            self.assertFalse((new / "user.js").exists() or (elsewhere / "user.js").exists())
+            self.assertEqual((old / "user.js").read_text(), 'user_pref("mail.biff.play_sound", false);\n')
+            line = lambda ids: f'user_pref("extensions.experiments.allowed", "{ids}"); // UniBird: install.py --allow-experiment\n'
+            for _ in range(2):
+                written = run("--allow-experiment")
+                self.assertEqual((new / "user.js").read_text(), line("tbpro-add-on@thunderbird.net,owl@beonex.com,mine@example.org,unibird@mschabhuettl.github.io"))
+                self.assertEqual((elsewhere / "user.js").read_text(), line("tbpro-add-on@thunderbird.net,owl@beonex.com,unibird@mschabhuettl.github.io"))
+                self.assertEqual((old / "user.js").read_text(), 'user_pref("mail.biff.play_sound", false);\n' + line("tbpro-add-on@thunderbird.net,owl@beonex.com,unibird@mschabhuettl.github.io"))
+            # A line of the user's own for the list is left as it is, and named.
+            self.assertEqual((own / "user.js").read_text(), mine)
+            self.assertIn(str(new / "user.js"), written)
+            self.assertIn(f"{own / 'user.js'} already sets extensions.experiments.allowed", written)
+            removed = subprocess.run([sys.executable, ROOT / "helper/uninstall.py"], env=env, check=True, capture_output=True, text=True).stdout
+            self.assertEqual((new / "user.js").read_text(), "")
+            self.assertEqual((old / "user.js").read_text(), 'user_pref("mail.biff.play_sound", false);\n')
+            self.assertEqual((own / "user.js").read_text(), mine)
+            self.assertIn("extensions.experiments.allowed", removed)
+
     def test_install_manifest(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, HOME=home, LANG="C.UTF-8")

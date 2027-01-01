@@ -14,6 +14,10 @@ async function send(identityId) {
     const key = "extensions.experiments.allowed";
     const stage = (await browser.unibird.testPrefs(["unibird.fixture.stage"]))["unibird.fixture.stage"];
     const before = (await browser.unibird.testPrefs([key]))[key];
+    if (stage === 4) {
+      log({ allowlist: { stage, before } });
+      return;
+    }
     const { allowance } = await handleMessage({ action: "view" });
     const tab = await browser.tabs.create({ url: "popup.html" });
     await pause(1500);

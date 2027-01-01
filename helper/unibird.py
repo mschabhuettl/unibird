@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Per-user native host and private tunnel supervisor. No credentials on disk."""
 import collections
+import configparser
 import ctypes
 import datetime
 import fcntl
@@ -592,6 +593,69 @@ class Tunnel:
 
 class UnsafeDirectory(ValueError):
     pass
+
+
+# Thunderbird is to block Experiment add-ons on its release channel unless they are in this list.
+# install.py --allow-experiment enters UniBird in user.js of each profile, beside Thunderbird's own
+# entries and any the profile has; uninstall.py takes its line out again.
+ALLOWED = re.compile(r'\s*user_pref\("extensions\.experiments\.allowed",\s*"([^"]*)"\);')
+ALLOWED_MARK = " // UniBird: install.py --allow-experiment"
+THUNDERBIRD_ALLOWED = ("tbpro-add-on@thunderbird.net", "owl@beonex.com")
+ADDON_ID = "unibird@mschabhuettl.github.io"
+
+
+def thunderbird_profiles():
+    """The profile directories in Thunderbird's profiles.ini, under ~/.thunderbird and, from 153 on, ~/.config/thunderbird."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    found = []
+    for base in (Path.home() / ".thunderbird", config / "thunderbird"):
+        profiles = configparser.RawConfigParser()
+        try:
+            profiles.read(base / "profiles.ini", encoding="utf-8")
+        except (configparser.Error, UnicodeDecodeError):
+            continue
+        for section in profiles.sections():
+            if not profiles.has_option(section, "Path"):
+                continue
+            path = profiles.get(section, "Path")
+            directory = base / path if profiles.get(section, "IsRelative", fallback="1") == "1" else Path(path)
+            if directory.is_dir() and directory not in found:
+                found.append(directory)
+    return found
+
+
+def own_lines(profile):
+    """The lines of the profile's user.js without UniBird's; None when another of its lines sets the list."""
+    lines = (profile / "user.js").read_text().splitlines(keepends=True) if (profile / "user.js").exists() else []
+    kept = [line for line in lines if not line.rstrip().endswith(ALLOWED_MARK)]
+    return None if any(ALLOWED.match(line) for line in kept) else kept
+
+
+def allow_experiment(profile):
+    """Enters UniBird in the profile's list of allowed Experiment add-ons; False when the profile's own line sets it."""
+    kept = own_lines(profile)
+    if kept is None:
+        return False
+    ids = list(THUNDERBIRD_ALLOWED)
+    prefs = (profile / "prefs.js").read_text(errors="replace") if (profile / "prefs.js").exists() else ""
+    for match in map(ALLOWED.match, prefs.splitlines()):
+        ids += [item.strip() for item in match.group(1).split(",")] if match else []
+    ids = [item for item in dict.fromkeys(ids) if item and item != ADDON_ID] + [ADDON_ID]
+    if kept and not kept[-1].endswith("\n"):
+        kept[-1] += "\n"
+    (profile / "user.js").write_text("".join(kept) + f'user_pref("extensions.experiments.allowed", "{",".join(ids)}");{ALLOWED_MARK}\n')
+    return True
+
+
+def withdraw_experiment(profile):
+    """Takes UniBird's line out of the profile's user.js; True when there was one."""
+    if not (profile / "user.js").exists():
+        return False
+    lines = (profile / "user.js").read_text().splitlines(keepends=True)
+    kept = [line for line in lines if not line.rstrip().endswith(ALLOWED_MARK)]
+    if kept != lines:
+        (profile / "user.js").write_text("".join(kept))
+    return kept != lines
 
 
 class Uninstalled(Exception):

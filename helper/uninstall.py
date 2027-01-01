@@ -56,4 +56,11 @@ runtime = os.environ.get("XDG_RUNTIME_DIR", "")
 sockets = Path(runtime) / "unibird"
 if os.path.isabs(runtime) and sockets.is_dir() and not sockets.is_symlink() and sockets.lstat().st_uid == os.getuid():
     shutil.rmtree(sockets, ignore_errors=True)
+# The line install.py --allow-experiment wrote; Thunderbird keeps the value it last read from it in prefs.js.
+for profile in module.thunderbird_profiles():
+    if module.withdraw_experiment(profile):
+        print(say(f"Removed from {profile / 'user.js'}: UniBird in the list of allowed Experiment add-ons. Thunderbird keeps the last value "
+                  f"until you change extensions.experiments.allowed in its Config Editor.",
+                  f"Aus {profile / 'user.js'} entfernt: UniBird in der Liste der erlaubten Experiment-Add-ons. Thunderbird behält den letzten Wert, "
+                  f"bis du extensions.experiments.allowed im Konfigurationseditor änderst."))
 print(say("UniBird helper removed.", "UniBird-Helfer entfernt."))

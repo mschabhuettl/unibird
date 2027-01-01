@@ -41,6 +41,9 @@ def private_directory(path):
                      f"alles andere ersetze durch ein neues Verzeichnis. Liegt UniBird darin, lösche es und installiere neu."))
 
 
+allow = sys.argv[1:] == ["--allow-experiment"]
+if sys.argv[1:] and not allow:
+    sys.exit(say("Usage: python3 install.py [--allow-experiment]", "Aufruf: python3 install.py [--allow-experiment]"))
 root = Path.home() / ".local/lib/unibird"
 manifest = Path.home() / ".mozilla/native-messaging-hosts/at.unibird.vpn.json"
 # All places are checked before anything is written, the helper's state directory too, and above HOME
@@ -102,6 +105,23 @@ if missing:
     print("Debian, Ubuntu: sudo apt install openconnect ocproxy")
     print(say("Until then UniBird shows \"Helper missing\"; once they are installed, it finds them within about a minute, without installing the helper again.",
               "Bis dahin zeigt UniBird „Helfer fehlt“; sind sie installiert, findet es sie nach etwa einer Minute, ohne den Helfer neu zu installieren."))
+# Only when asked: UniBird in Thunderbird's list of allowed Experiment add-ons, in each profile's user.js.
+profiles = helper.thunderbird_profiles()
+if allow:
+    for profile in profiles:
+        if helper.allow_experiment(profile):
+            print(say(f"Written to {profile / 'user.js'}: UniBird in Thunderbird's list of allowed Experiment add-ons (extensions.experiments.allowed).",
+                      f"In {profile / 'user.js'} geschrieben: UniBird in Thunderbirds Liste der erlaubten Experiment-Add-ons (extensions.experiments.allowed)."))
+        else:
+            print(say(f"{profile / 'user.js'} already sets extensions.experiments.allowed; left as it is. Add {helper.ADDON_ID} there yourself if you want.",
+                      f"{profile / 'user.js'} setzt extensions.experiments.allowed bereits; unverändert gelassen. Trag {helper.ADDON_ID} dort selbst ein, wenn du willst."))
+elif profiles:
+    print(say("Thunderbird is to block add-ons like UniBird (Experiments) on its release channel, announced for summer 2027. "
+              "python3 install.py --allow-experiment enters UniBird in its list of allowed add-ons, in user.js of your Thunderbird profiles; "
+              "the UniBird window offers the same on the release channel.",
+              "Thunderbird will Add-ons wie UniBird (Experiments) im Release-Kanal sperren, angekündigt für Sommer 2027. "
+              "python3 install.py --allow-experiment trägt UniBird in seine Liste der erlaubten Add-ons ein, in user.js deiner Thunderbird-Profile; "
+              "das UniBird-Fenster bietet im Release-Kanal dasselbe an."))
 # Ubuntu installs Thunderbird as a Snap; such a Thunderbird never reaches the helper.
 sandboxed = (Path("/snap/bin/thunderbird"), Path("/var/lib/flatpak/app/org.mozilla.Thunderbird"),
              Path.home() / ".local/share/flatpak/app/org.mozilla.Thunderbird")
