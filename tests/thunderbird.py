@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from package import addon_entries  # noqa: E402
 
 ADDON_ID = "unibird@mschabhuettl.github.io"
+SYSTEM_MANIFEST = "/usr/lib/mozilla/native-messaging-hosts/at.unibird.vpn.json"
 UNI, OTHER, UNI_NAME = "127.0.0.2", "127.0.0.3", "mail.uni.test"
 ENV_PREFS = {
     "extensions.autoDisableScopes": 0, "extensions.enabledScopes": 15,
@@ -249,7 +250,10 @@ class Suite:
         env = dict(os.environ, HOME=str(home), MOZ_CRASHREPORTER_DISABLE="1", XDG_RUNTIME_DIR=str(runtime),
                    PATH=str(TESTS / "stand-ins") + os.pathsep + os.environ["PATH"],
                    UNIBIRD_FIXTURE_CONFIG=str(self.work / "config.json"))
-        if helper:
+        # UNIBIRD_SYSTEM_HELPER: the helper of a package for all users (the .deb), in place of install.py.
+        if helper and os.environ.get("UNIBIRD_SYSTEM_HELPER"):
+            assert Path(SYSTEM_MANIFEST).is_file(), f"no helper installed for all users: {SYSTEM_MANIFEST}"
+        elif helper:
             source = self.release_tree(release) if release else ROOT
             subprocess.run([sys.executable, source / "helper/install.py"], env=env, check=True, capture_output=True)
         return env
@@ -1164,6 +1168,9 @@ class Suite:
         # Runs that reach a connection must have had the process list taken.
         assert processes or count("openconnect_start") == 0, f"{label}: the process list was never taken while connected"
         self.secrets_absent(folder, processes, label)
+        if os.environ.get("UNIBIRD_SYSTEM_HELPER") and processes:
+            helper = json.loads(Path(SYSTEM_MANIFEST).read_text())["path"]
+            assert any(helper.encode() in snapshot for snapshot in processes), f"{label}: the helper for all users did not run"
         if release:
             used = {route for _, route in self.routes(output) if route != "0"}
             assert used and all(route.isdigit() for route in used), f"{label}: a helper before the socket was not used by its port: {used}"
