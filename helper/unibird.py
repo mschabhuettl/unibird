@@ -598,7 +598,7 @@ class UnsafeDirectory(ValueError):
 # Thunderbird is to block Experiment add-ons on its release channel unless they are in this list.
 # install.py --allow-experiment enters UniBird in user.js of each profile, beside Thunderbird's own
 # entries and any the profile has; uninstall.py takes its line out again.
-ALLOWED = re.compile(r'\s*user_pref\("extensions\.experiments\.allowed",\s*"([^"]*)"\);')
+ALLOWED = re.compile(r'\s*user_pref\s*\(\s*(["\'])extensions\.experiments\.allowed\1\s*,\s*(["\'])(.*?)\2\s*\)\s*;')
 ALLOWED_MARK = " // UniBird: install.py --allow-experiment"
 THUNDERBIRD_ALLOWED = ("tbpro-add-on@thunderbird.net", "owl@beonex.com")
 ADDON_ID = "unibird@mschabhuettl.github.io"
@@ -639,7 +639,7 @@ def allow_experiment(profile):
     ids = list(THUNDERBIRD_ALLOWED)
     prefs = (profile / "prefs.js").read_text(errors="replace") if (profile / "prefs.js").exists() else ""
     for match in map(ALLOWED.match, prefs.splitlines()):
-        ids += [item.strip() for item in match.group(1).split(",")] if match else []
+        ids += [item.strip() for item in match.group(3).split(",")] if match else []
     ids = [item for item in dict.fromkeys(ids) if item and item != ADDON_ID] + [ADDON_ID]
     if kept and not kept[-1].endswith("\n"):
         kept[-1] += "\n"

@@ -745,9 +745,15 @@ class Suite:
         subprocess.run([sys.executable, ROOT / "helper/install.py", "--allow-experiment"], env={**env, "XDG_CONFIG_HOME": ""}, check=True, capture_output=True)
         output = self.launch(binary, profile, folder / "thunderbird-4.log", env, 40, done=['"allowlist":'])
         fourth = next((r["allowlist"] for r in self.records(output) if "allowlist" in r), None)
+        # Taken out in that start, by the button: the installer's line went too, so it stays out.
+        (profile / "user.js").write_text(pref_lines({**ENV_PREFS, "unibird.fixture.stage": 5, "extensions.experiments.suppressed": True}) +
+                                         "".join(line for line in ((profile / "user.js").read_text().splitlines(keepends=True)) if "UniBird" in line))
+        output = self.launch(binary, profile, folder / "thunderbird-5.log", env, 40, done=['"allowlist":'])
+        fifth = next((r["allowlist"] for r in self.records(output) if "allowlist" in r), None)
         first, second, third = seen
         assert first and second, f"{label}: UniBird did not run: {seen}"
-        assert fourth and ADDON_ID in fourth["before"].split(","), f"{label}: after install.py --allow-experiment: {fourth}"
+        assert fourth and ADDON_ID in fourth["before"].split(",") and ADDON_ID not in (fourth["after"] or "").split(","), \
+            f"{label}: after install.py --allow-experiment and the button: {fourth}"
         release = first["channel"] == "release"
         entered = "UniBird is in the list of allowed add-ons."
         assert first["shown"] == release and (first["state"] == entered or not release), f"{label}: notice: {first}"
@@ -757,10 +763,10 @@ class Suite:
         suppressing = first["before"] is not None
         if suppressing:
             assert first["after"].split(",")[:-1] == first["before"].split(",") == second["after"].split(","), f"{label}: Thunderbird's entries: {seen}"
-            assert third is None, f"{label}: UniBird ran while suppressed and not on the list: {third}"
+            assert third is None and fifth is None, f"{label}: UniBird ran while suppressed and not on the list: {third} {fifth}"
         print(f"PASS {label}: channel {first['channel']}: notice {'shown' if first['shown'] else 'hidden'}; entered "
               f"({first['after']}); " + ("with Experiments suppressed UniBird still started, taken out it no longer did, "
-              "entered by install.py --allow-experiment it started again" if suppressing else "Thunderbird has no suppression here"), flush=True)
+              "entered by install.py --allow-experiment it started again, taken out by the button it stayed out" if suppressing else "Thunderbird has no suppression here"), flush=True)
 
     def noaccount(self, binary, version):
         label = f"{version}-noaccount"

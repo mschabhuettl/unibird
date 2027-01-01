@@ -128,7 +128,7 @@ class ProtocolTests(unittest.TestCase):
             (home / ".thunderbird/profiles.ini").write_text("[Profile0]\nName=b\nIsRelative=1\nPath=b.default\n\n[Profile1]\nName=d\nIsRelative=1\nPath=d.default\n")
             (new / "prefs.js").write_text('user_pref("extensions.experiments.allowed", "mine@example.org");\n')
             (old / "user.js").write_text('user_pref("mail.biff.play_sound", false);\n')
-            mine = 'user_pref("extensions.experiments.allowed", "mine@example.org");\n'
+            mine = 'user_pref( "extensions.experiments.allowed" , \'mine@example.org\' ) ;\n'
             (own / "user.js").write_text(mine)
             run = lambda *args: subprocess.run([sys.executable, ROOT / "helper/install.py", *args], env=env, check=True, capture_output=True, text=True).stdout
             asked = run()

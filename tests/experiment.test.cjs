@@ -3,6 +3,8 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const os = require("node:os");
+const path = require("node:path");
 function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = {}) {
   const prefs = new Map([["mail.server.server1.login_at_startup", true], ["mail.server.server2.login_at_startup", true], ...initial]);
   const incoming = { key: "server1", type: "imap", hostName: "mail.test", username: "fixture", prettyName: "Uni", port: 993, socketType: 3, closeCachedConnections() {}, performBiff() {} };
@@ -39,7 +41,7 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   const services = { console: { logStringMessage: message => messages.push(message) }, logins: {
     searchLoginsAsync: async query => logins.filter(login => login.origin === query.origin && login.httpRealm === query.httpRealm),
     removeLoginAsync: async login => { logins.splice(logins.indexOf(login), 1); },
-  }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => { notified.push(topic); order.push(topic); for (const value of [...(observers.get(topic) || [])]) value.observe(null, topic, null); },
+  }, dirsvc: { get: () => ({ path: path.join(os.tmpdir(), "unibird-no-profile") }) }, wm: { getMostRecentWindow: type => type === "mail:3pane" ? windows.mail : null }, obs: { notifyObservers: (_subject, topic) => { notified.push(topic); order.push(topic); for (const value of [...(observers.get(topic) || [])]) value.observe(null, topic, null); },
     addObserver: (value, topic) => observers.set(topic, new Set([...(observers.get(topic) || []), value])), removeObserver: (value, topic) => observers.get(topic)?.delete(value) }, tm: { currentThread: {}, dispatchToMainThread: fn => { if (reads.dispatchFails) throw new Error("NS_ERROR_FAILURE"); reads.dispatched++; setImmediate(fn); } }, io: { getProtocolHandler: () => ({ defaultPort: 993 }) }, prefs: {
     addObserver: (prefix, value) => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = value; else observer = value; },
     removeObserver: prefix => { if (prefix === "network.proxy.no_proxies_on") proxyObserver = null; else observer = null; },
@@ -50,6 +52,8 @@ function fixture({ initial = [], late = false, before = null, clocks = "Cu" } = 
   }, scriptloader: { loadSubScript: (path, scope) => vm.runInNewContext(fs.readFileSync(`addon/${path}`, "utf8"), scope) } };
   const ci = { nsIProxyInfo: { TRANSPARENT_PROXY_RESOLVES_HOST: 1 }, nsIMsgWindow: {}, nsITimer: { TYPE_ONE_SHOT: 0 } };
   const context = vm.createContext({ Services: services,
+    IOUtils: { exists: async file => fs.existsSync(file), readUTF8: async file => fs.readFileSync(file, "utf8"), writeUTF8: async (file, text) => fs.writeFileSync(file, text) },
+    PathUtils: { join: (...parts) => path.join(...parts) },
     ChromeUtils: { ...(clocks === "ChromeUtils" ? { now: () => clock.now } : {}), importESModule: path => path.includes("AddonManager") ? { AddonManager: { addAddonListener: value => { addonListener ??= value; addonListeners.add(value); }, removeAddonListener: value => { addonListeners.delete(value); if (value === addonListener) addonListener = null; } } } :
       path.includes("ExtensionCommon") ? { ExtensionCommon: { ExtensionAPI: class {}, EventManager: class {
         constructor({ register }) { this.register = register; }
@@ -196,6 +200,21 @@ test("UniBird enters itself in Thunderbird's list of allowed Experiment add-ons 
   assert.equal(f.prefs.get(key), "tbpro-add-on@thunderbird.net,owl@beonex.com,new@thunderbird.net,mine@example.org");
   defaults.set("app.update.channel", "esr");
   assert.equal((await f.api.allowance()).channel, "esr");
+});
+test("taking UniBird out of the list also takes out the line install.py --allow-experiment wrote to the profile's user.js", async () => {
+  const f = fixture();
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "unibird-profile-"));
+  f.services.dirsvc = { get: () => ({ path: profile }) };
+  f.services.prefs.getDefaultBranch = () => ({ getStringPref: (_, fallback) => "owl@beonex.com" ?? fallback });
+  const own = 'user_pref("mail.biff.play_sound", false);\n';
+  fs.writeFileSync(path.join(profile, "user.js"), own + 'user_pref("extensions.experiments.allowed", "owl@beonex.com,unibird@mschabhuettl.github.io"); // UniBird: install.py --allow-experiment\n');
+  await f.api.allow(false);
+  assert.equal(fs.readFileSync(path.join(profile, "user.js"), "utf8"), own);
+  // Without a user.js there is nothing to take out.
+  fs.rmSync(path.join(profile, "user.js"));
+  await f.api.allow(false);
+  assert.equal(fs.existsSync(path.join(profile, "user.js")), false);
+  fs.rmSync(profile, { recursive: true });
 });
 test("startup guard is persisted and restored on disabling", async () => {
   const f = fixture();

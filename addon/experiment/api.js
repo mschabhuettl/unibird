@@ -6,6 +6,14 @@ var { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/mo
 var { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
 
 const ALLOWED_EXPERIMENTS = "extensions.experiments.allowed";
+const INSTALLER_MARK = " // UniBird: install.py --allow-experiment";
+async function withdrawInstallerLine() {
+  const file = PathUtils.join(Services.dirsvc.get("ProfD", Ci.nsIFile).path, "user.js");
+  if (!await IOUtils.exists(file)) return;
+  const lines = (await IOUtils.readUTF8(file)).split(/(?<=\n)/);
+  const kept = lines.filter(line => !line.trimEnd().endsWith(INSTALLER_MARK));
+  if (kept.length !== lines.length) await IOUtils.writeUTF8(file, kept.join(""));
+}
 const allowedExperiments = (branch = Services.prefs) => branch.getStringPref(ALLOWED_EXPERIMENTS, "").split(",").map(id => id.trim()).filter(Boolean);
 const PREF = "extensions.unibird.mapping";
 const pps = Cc["@mozilla.org/network/protocol-proxy-service;1"].getService(Ci.nsIProtocolProxyService);
@@ -783,6 +791,8 @@ var unibird = class extends ExtensionCommon.ExtensionAPI {
         return { channel: Services.prefs.getDefaultBranch("").getCharPref("app.update.channel", ""), allowed: allowedExperiments().includes(own) };
       },
       async allow(entered) {
+        // Out means out at the next start too: the line install.py --allow-experiment wrote goes as well.
+        if (!entered) await withdrawInstallerLine();
         const defaults = allowedExperiments(Services.prefs.getDefaultBranch(""));
         const kept = [...new Set([...defaults, ...allowedExperiments()])].filter(id => id !== own);
         if (entered) Services.prefs.setStringPref(ALLOWED_EXPERIMENTS, [...kept, own].join(","));
