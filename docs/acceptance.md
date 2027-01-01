@@ -2,7 +2,7 @@
 
 Deutsch: [acceptance.de.md](acceptance.de.md)
 
-This acceptance is done by a person with their own authorized university account. The automatic tests run only against local fakes and do not replace it. Note every item with its result; explicitly mark anything that was not checked as open. No passwords, codes, tokens or profiles in the report.
+This acceptance is done by a person with their own authorized university account. The automatic tests run only against local fakes and do not replace it. Against the fakes they already cover, on every supported Thunderbird version: a message sent over SMTP through the helper's socket after connecting, and a message held while disconnected and sent once after connecting. What they cannot show is the university's own mail server and sign-in; that is what the items below are for. Note every item with its result; explicitly mark anything that was not checked as open. No passwords, codes, tokens or profiles in the report.
 
 ## Note the environment
 

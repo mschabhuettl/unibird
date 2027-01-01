@@ -2,7 +2,7 @@
 
 English: [acceptance.md](acceptance.md)
 
-Diese Abnahme macht eine Person mit eigenem, berechtigtem Uni-Konto. Die automatischen Tests laufen nur gegen lokale Fälschungen und ersetzen sie nicht. Jeden Punkt mit Ergebnis notieren; was nicht geprüft wurde, ausdrücklich als offen markieren. Keine Kennwörter, Codes, Tokens oder Profile in den Bericht.
+Diese Abnahme macht eine Person mit eigenem, berechtigtem Uni-Konto. Die automatischen Tests laufen nur gegen lokale Fälschungen und ersetzen sie nicht. Gegen die Fälschungen decken sie auf jeder unterstützten Thunderbird-Version bereits ab: eine per SMTP über den Socket des Helfers gesendete Nachricht nach dem Verbinden und eine getrennt zurückgehaltene Nachricht, die nach dem Verbinden genau einmal gesendet wird. Was sie nicht zeigen können, sind der Mailserver und die Anmeldung der Uni selbst; dafür sind die Punkte unten da. Jeden Punkt mit Ergebnis notieren; was nicht geprüft wurde, ausdrücklich als offen markieren. Keine Kennwörter, Codes, Tokens oder Profile in den Bericht.
 
 ## Umgebung notieren
 
