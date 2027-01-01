@@ -62,7 +62,7 @@ Voraussetzungen: Thunderbird 140 ESR bis 163 (getestet mit 140.17.0esr, 153.9.0e
 
 Thunderbird 163 stellt beim ersten Start seinen Passwortspeicher auf ein neues Format um; ist ein Hauptpasswort gesetzt, fragt Thunderbird bei diesem Start danach. UniBird braucht dafür nichts. Gemessen mit neuen Profilen von 163.0b4 ohne Hauptpasswort: Die Umstellung dauerte etwa eine halbe Sekunde, zeigte nichts an, und der Schutz stand wie gewohnt.
 
-UniBird enthält ein Experiment und gibt deshalb eine Obergrenze an (`strict_max_version` 163.*). Eine neuere Thunderbird-Version deaktiviert das Add-on still, bis eine angepasste Version erscheint; dann ist der Schutz weg. Die Abrufeinstellungen des Uni-Kontos bleiben in diesem Fall ausgeschaltet, weil UniBird sie nicht mehr zurückstellen kann. Nach Berichten zur Planung von Thunderbird sollen Experiments im monatlichen Release-Kanal voraussichtlich ab Sommer 2027 nicht mehr laufen, nur noch in ESR.
+UniBird enthält ein Experiment und gibt deshalb eine Obergrenze an (`strict_max_version` 163.*). Eine neuere Thunderbird-Version deaktiviert das Add-on still, bis eine angepasste Version erscheint; dann ist der Schutz weg. Die Abrufeinstellungen des Uni-Kontos bleiben in diesem Fall ausgeschaltet, weil UniBird sie nicht mehr zurückstellen kann. Thunderbird will Experiments außerdem im monatlichen Release-Kanal sperren; siehe [Thunderbirds Sperre für Experiments](#thunderbirds-sperre-für-experiments).
 
 - Arch Linux: `openconnect` aus den offiziellen Paketquellen, `ocproxy` aus dem AUR.
 - Fedora: `sudo dnf install openconnect ocproxy`.
@@ -87,6 +87,17 @@ Ab 0.1.2 aktualisiert Thunderbird das Add-on von der Release-Seite selbst, wie a
 **„Helfer fehlt“, obwohl der Helfer installiert ist:** UniBird zeigt diesen Zustand auch, wenn `openconnect` oder `ocproxy` nicht gefunden wird. Führe `python3 install.py` aus dem Helferarchiv noch einmal aus; es nennt, was fehlt, und die Pakete dazu. Sind sie installiert, findet UniBird sie nach etwa einer Minute, ohne den Helfer neu zu installieren. Fehlt nichts und wurde der Helfer gerade installiert, starte Thunderbird neu.
 
 Unter Windows und macOS gibt es keinen Helfer; UniBird zeigt dort „Helfer fehlt“, und „Webmail öffnen“ bleibt nutzbar. Thunderbird als Flatpak oder Snap kann den Helfer nicht starten und wird nicht unterstützt; UniBird sagt das in seinem Fenster, und `install.py` sagt es, wenn es ein solches Thunderbird findet.
+
+### Thunderbirds Sperre für Experiments
+
+Stand 1. Januar 2027, nach den hier genannten Quellen:
+
+- Die Entwickler von Thunderbird haben am 21. Mai 2026 angekündigt, dass Experiment-Add-ons wie UniBird im monatlichen Release-Kanal ab Thunderbird 153 nicht mehr laufen, und das am 29. Mai 2026 um ein Jahr verschoben, „targeting the next ESR in summer 2027“ ([Ankündigung und Verschiebung](https://thunderbird.topicbox.com/groups/addons/T5426c1d2b0ba520c)). ESR und Beta sind nicht betroffen. Die Änderung (Thunderbird-Bug 2042677) ist geschrieben und angenommen, aber noch in keiner Thunderbird-Version; sie setzt `extensions.experiments.suppressed` im Release-Kanal und sperrt die Einstellung.
+- Ein Add-on in Thunderbirds Liste der erlaubten Experiment-Add-ons, `extensions.experiments.allowed`, bleibt nutzbar; diese Liste sperrt die Änderung nicht. So arbeitet Thunderbirds Code, zugesagt ist es nicht. Geprüft mit Thunderbird 153.9.0esr, 162.0 und 163.0b4 bei von Hand eingeschalteter Sperre: UniBird lief, solange es in der Liste stand, und startete nicht mehr, sobald es herausgenommen war.
+- UniBird trägt sich nur ein, wenn du es willst: Im Release-Kanal sagen sein Fenster und die Einstellungen das und bieten „UniBird in die Liste eintragen“ und „UniBird aus der Liste nehmen“; in ESR und Beta zeigen sie nichts. Oder `python3 install.py --allow-experiment` schreibt den Eintrag in `user.js` deiner Thunderbird-Profile; `uninstall.py` nimmt diese Zeile wieder heraus, und Thunderbird behält den zuletzt gelesenen Wert, bis du `extensions.experiments.allowed` im Konfigurationseditor änderst. Mit dem Helfer aus einem Paket, oder wenn UniBird nicht mehr startet, setze `extensions.experiments.allowed` im Konfigurationseditor auf den bisherigen Wert, gefolgt von `,unibird@mschabhuettl.github.io`.
+- Sperrt Thunderbird später auch diese Liste, bleibt für UniBird nur Thunderbird ESR.
+- Am Experiment führt kein Weg vorbei: Thunderbirds `proxy`-API ohne Experiment sah in einem Test mit Thunderbird 140.17.0esr bis 163.0b4 keine IMAP-Verbindungen, nur SMTP, und hat nichts zum Zurückhalten von Mail, zur Liste „Kein Proxy für“ oder zum Passwortspeicher.
+- UniBird kann nicht auf addons.thunderbird.net gelistet werden: Dort werden seit 4. Dezember 2026 keine neuen Add-ons mit Experiments mehr angenommen.
 
 ## Automatisch anmelden (optional, aus)
 
