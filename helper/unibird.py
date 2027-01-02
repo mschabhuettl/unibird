@@ -625,10 +625,11 @@ def thunderbird_profiles():
 
 
 def own_lines(profile):
-    """The lines of the profile's user.js without UniBird's; None when another of its lines sets the list."""
+    """The lines of the profile's user.js without UniBird's; None when the rest names the list anywhere,
+    on one line or spread over several: it is then the profile's own setting."""
     lines = (profile / "user.js").read_text().splitlines(keepends=True) if (profile / "user.js").exists() else []
     kept = [line for line in lines if not line.rstrip().endswith(ALLOWED_MARK)]
-    return None if any(ALLOWED.match(line) for line in kept) else kept
+    return None if re.search(r'(["\'])extensions\.experiments\.allowed\1', "".join(kept)) else kept
 
 
 def allow_experiment(profile):
