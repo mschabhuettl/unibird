@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.2.1
+
 ## 0.2.0
 
 - Thunderbird is to block add-ons with Experiment APIs, as UniBird is one, on its release channel, announced for the next ESR in summer 2027; an add-on in its list of allowed add-ons stays usable. On the release channel the UniBird window and settings say so, with a link to the announcement, and offer to enter UniBird in that list or take it out again. Nothing is written without that click.
