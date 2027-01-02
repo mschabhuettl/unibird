@@ -674,7 +674,7 @@ class Suite:
             env = {**self.home(folder, helper=False), "DISPLAY": display}
             # The window opens below the toolbar button at the right of this screen.
             capture = lambda: (time.sleep(2), subprocess.run(["import", "-display", display, "-window", "root",
-                                                              "-crop", "700x500+425+22", "+repage", "-strip", str(target)], check=True))
+                                                              "-crop", "700x660+425+22", "+repage", "-strip", str(target)], check=True))
             output = self.launch(binary, profile, folder / "thunderbird.log", env, 60, done=['"shot":true'],
                                  triggers=[('"popup":', capture)], headless=False)
         finally:
