@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6
+## 0.2.0
 
 - Thunderbird is to block add-ons with Experiment APIs, as UniBird is one, on its release channel, announced for the next ESR in summer 2027; an add-on in its list of allowed add-ons stays usable. On the release channel the UniBird window and settings say so, with a link to the announcement, and offer to enter UniBird in that list or take it out again. Nothing is written without that click.
 - `python3 install.py --allow-experiment` enters UniBird in that list in `user.js` of each Thunderbird profile named in `profiles.ini`, under `~/.thunderbird` or, as Thunderbird 153 and later make new profiles, `~/.config/thunderbird`; it keeps Thunderbird's entries and those of the profile, and leaves a `user.js` alone that sets the list itself. Without the option it writes nothing there and only says how. "Remove UniBird from the list" takes the line out of its profile, `uninstall.py` out of all.
